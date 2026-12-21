@@ -402,7 +402,9 @@ export async function launchChromeCdp(opts: ChromeLaunchOptions = {}): Promise<C
     cdp = await CdpConnection.connect(wsUrl);
   } catch (err) {
     proc.kill("SIGTERM");
-    fs.rmSync(userDataDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    } catch {}
     throw err;
   }
 
@@ -432,7 +434,9 @@ export async function launchChromeCdp(opts: ChromeLaunchOptions = {}): Promise<C
         }
       });
     }
-    fs.rmSync(userDataDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    } catch {}
   }
 
   return { cdp, executablePath, wsUrl, close };
