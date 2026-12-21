@@ -1,0 +1,47 @@
+# Example user-stampede config for comparing two navigation designs
+url: http://localhost:3000
+viewport:
+  width: 1280
+  height: 800
+colorScheme: light
+
+# Save login cookies once using:
+#   npx user-stampede browser start --url http://localhost:3000 --headed
+#   npx user-stampede browser save-state ./auth.json
+# auth:
+#   storageState: ./auth.json
+
+hideSelectors:
+  - "#dev-toolbar"
+
+# Optional default model block (you can also pass --model-url / --protocol on the CLI).
+# No model or provider is hardcoded by user-stampede.
+model:
+  protocol: systemone
+  baseUrl: http://127.0.0.1:8787/v1/systemone
+
+variants:
+  icons:
+    query:
+      nav: icons
+  labeled:
+    query:
+      nav: labeled
+
+personas:
+  new_hire: "First-week team member seeing this app cold with zero training."
+  manager: "Busy manager trying to check metrics between meetings."
+
+tasks:
+  - id: billing
+    goal: "Find where to download past invoices and update your payment method."
+    match:
+      urlRegex: "/billing"
+  - id: team
+    goal: "Invite a new teammate and check who currently has admin access."
+    match:
+      urlRegex: "/settings/team"
+  - id: reports
+    goal: "Check monthly revenue compared to this quarter's target."
+    match:
+      urlRegex: "/reports/revenue"

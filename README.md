@@ -1,0 +1,151 @@
+# user-stampede
+
+**Vision-only blind usability testing for web apps.**
+
+Most AI browser testers read HTML, selectors, and `aria-label` attributes — which lets smart models "cheat" by reading hidden labels that real humans cannot see. **`user-stampede`** forces AI personas to navigate **solely by looking at screenshots**, using either:
+
+1. **Numbered Stickers** (`--mode markers`): Red badges (`1..N`) stamped over clickable controls with zero text/DOM/ARIA sent to the model. Works with fast vision decision models (multiple-choice picks in ~0.3s/step + click probability heatmaps).
+2. **Graph-Paper Ruler** (`--mode ruler`): A pixel ruler wrapped around the top and left edges of the screenshot. Works with any vision LLM or coding agent for human-like blind walkthroughs (`hover x,y`, `click x,y`, `scroll`).
+
+Local-first, model-agnostic, and zero hardcoded default models. Bring your own AI agent, local model, or API endpoint.
+
+> **Transparency note (how blind scoring works):** The AI agent and custom scenario code **never** receive DOM HTML, button text, `aria-label`s, selectors, or the current URL — only screenshots. The local **judge** reads the URL or `selectorVisible` rule *after* each click to record pass/fail, and every trial saves its final landing screenshot so you can spot-check results yourself with `user-stampede verify`.
+
+---
+
+## Install
+
+Requires Node.js >= 22 (uses built-in `WebSocket`) and any installed Chromium-based browser (Chrome, Brave, Edge, Arc, or Chromium — auto-detected, or set `CHROME_PATH`). **No Playwright, no Puppeteer, no 300MB browser downloads.**
+
+```bash
+npm install -g user-stampede
+```
+
+Or run directly with `npx user-stampede`.
+
+---
+
+## 10-Second Quickstart (No Model Setup, Zero Config)
+
+Drive a blind browser step-by-step from any terminal or AI coding agent:
+
+```bash
+# Start a blind session (returns JSON with v: 1 and screenshot path)
+npx user-stampede browser start --url https://example.com
+
+# Take a screenshot with red numbered stickers or a pixel ruler
+npx user-stampede browser shot --markers
+npx user-stampede browser shot --ruler
+
+# Interact blindly
+npx user-stampede browser click --marker 1
+npx user-stampede browser hover 120 240
+npx user-stampede browser click 120 240
+npx user-stampede browser scroll 400
+
+# Save login cookies once (for authenticated apps — no custom auth plugin needed)
+npx user-stampede browser save-state ./auth.json
+
+# Manage sessions
+npx user-stampede browser list
+npx user-stampede browser stop
+npx user-stampede browser clean --all
+```
+
+Every `browser` command outputs versioned JSON (`"v": 1`) to stdout with no URL, DOM, or label leakage. Idle sessions automatically reap after 30 minutes so crashed agents don't leak Chromium processes.
+
+---
+
+## Batch Usability Sweeps (`run`)
+
+Create a starter config:
+
+```bash
+npx user-stampede init
+```
+
+Verify your chosen model endpoint before launching a sweep:
+
+```bash
+npx user-stampede doctor --model-url http://127.0.0.1:8787 --protocol systemone
+```
+
+Run built-in scenarios:
+
+```bash
+# One-click recognition / cold start (maxSteps: 1, numbered stickers)
+npx user-stampede run stampede.yaml --scenario icon-clarity --model-url http://127.0.0.1:8787 --protocol systemone
+npx user-stampede run stampede.yaml --scenario first-click  --model-url http://127.0.0.1:8787 --protocol systemone
+
+# Multi-step blind navigation (maxSteps: 5, hover allowed)
+npx user-stampede run stampede.yaml --scenario full-walk --model-url http://127.0.0.1:11434/v1 --model llava --protocol openai
+
+# A/B compare two UI variants (isolated BrowserContext per trial)
+npx user-stampede run stampede.yaml --scenario first-click --variants icons,labeled
+
+# Monte Carlo repeat sweep (for statistical pass & first-click rates)
+npx user-stampede run stampede.yaml --scenario first-click --runs 20
+
+# Resume an interrupted run (skips completed trials from journal.jsonl)
+npx user-stampede run stampede.yaml --scenario first-click --resume runs/<run-id>
+```
+
+Spot-check saved evidence screenshots for any run:
+
+```bash
+npx user-stampede verify runs/<run-id> --sample 5
+```
+
+### Custom Scenarios
+
+Built-ins (`icon-clarity`, `first-click`, `full-walk`) are just config presets. To add a custom scenario in YAML, define it under `scenarios:`. If you need custom loop logic, pass a `.mjs`/`.js` file exporting `run(ctx)` (see [examples/custom-scenario.mjs](examples/custom-scenario.mjs)). The `ctx.browser` object is intentionally restricted — it never exposes the raw CDP session or DOM.
+
+---
+
+## Using Any Model
+
+`user-stampede` ships with **no default model or provider URL**. Choose whatever works for you:
+
+| Option | Protocol | Example |
+|---|---|---|
+| Your own AI agent (Claude, Gemini, Codex, etc.) | CLI | Drive `user-stampede browser ...` directly — zero model config |
+| Local `LiquidAI/d1-2B` (`lfm3_vl`, free on Apple Silicon/CUDA) | `systemone` | `python examples/local_d1_server.py --model LiquidAI/d1-2B --port 8787` then `--model-url http://127.0.0.1:8787/v1/systemone` |
+| Ollama / vLLM / LM Studio / any OpenAI-compatible vision chat | `openai` | `--model-url http://127.0.0.1:11434/v1 --model <vision-model>` |
+| Lunaroute `clef-2` (or any hosted `systemone` endpoint) | `systemone` | `--model-url https://gw.lunaroute.com/v1/systemone --model clef-2 --api-key-env LUNAROUTE_API_KEY` |
+
+---
+
+## Benchmark Reference (Dec 21, 2026)
+
+Reference results from a 10-task blind navigation benchmark comparing an icon-only sidebar rail against a labeled rail (for choosing a model — `user-stampede` does not default to any of them):
+
+| Model | Runs On | Icon-Only | Labeled | Time (10 tasks) | Cost | Notes |
+|---|---|---:|---:|---:|---|---|
+| Local `LiquidAI/d1-2B` (`lfm3_vl`) | Apple Silicon MPS | `2 / 10` | `6 / 10` | `10.5s` | `$0.00` | Brutal Day-1 stress tester; great for repeated local sweeps |
+| `clef-2` | Lunaroute (`systemone`) | `4 / 10` | `9 / 10` | `6.5s` | Pennies | Fast precision scorer + clean first-click probabilities |
+| `deepseek-4.1-flash` | Vision chat (`openai`) | — | `7 / 10` | `38.4s` | Low | Occasional JSON parse drops |
+| `pplx-decider-v1.3` | Decision (`systemone`) | — | `5 / 10` | `48.6s` | Low | Slower than `clef-2` |
+| Frontier Vision Agent | Ruler walkthrough | `10 / 10` (10 wrong turns) | `10 / 10` (3 wrong turns) | ~2–3 min | Low | Richest qualitative friction logs |
+
+---
+
+## Library API
+
+```ts
+import { loadConfig, runStampede, BlindBrowser, createModelClient, doctorCheck } from "user-stampede";
+
+const config = loadConfig("./stampede.yaml");
+const result = await runStampede({
+  config,
+  scenario: "first-click",
+  variants: ["icons", "labeled"],
+  runs: 5,
+});
+console.log(result.summary);
+```
+
+---
+
+## License
+
+MIT

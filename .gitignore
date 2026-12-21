@@ -1,0 +1,11 @@
+node_modules/
+dist/
+runs/
+prototype/
+HANDOFF.md
+*.auth.json
+.env
+.env.*
+.DS_Store
+__pycache__/
+*.pyc

@@ -1,0 +1,48 @@
+{
+  "name": "user-stampede",
+  "version": "0.1.0",
+  "description": "Vision-only blind usability testing CLI and library for AI personas.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "user-stampede": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "examples",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "yaml": "^2.8.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0"
+  },
+  "keywords": [
+    "usability",
+    "testing",
+    "playwright",
+    "vision",
+    "ai",
+    "cli",
+    "ux"
+  ]
+}
