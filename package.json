@@ -4,6 +4,14 @@
   "description": "Vision-only blind usability testing CLI and library for AI personas.",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://github.com/Trellys-LLC/user-stampede#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Trellys-LLC/user-stampede.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Trellys-LLC/user-stampede/issues"
+  },
   "bin": {
     "user-stampede": "./dist/cli.js"
   },

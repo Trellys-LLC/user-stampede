@@ -342,6 +342,12 @@ export async function launchChromeCdp(opts: ChromeLaunchOptions = {}): Promise<C
   if (headless && !isHeadlessShell) {
     args.push("--headless=new");
   }
+  if (
+    process.platform === "linux" &&
+    (process.env.CI === "true" || process.env.STAMPEDE_NO_SANDBOX === "1")
+  ) {
+    args.push("--no-sandbox", "--disable-setuid-sandbox");
+  }
   args.push("about:blank");
 
   const proc: ChildProcess = spawn(executablePath, args, {
