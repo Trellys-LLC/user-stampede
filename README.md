@@ -17,11 +17,19 @@ Local-first, model-agnostic, and zero hardcoded default models. Bring your own A
 
 Requires Node.js >= 22 (uses built-in `WebSocket`) and any installed Chromium-based browser (Chrome, Brave, Edge, Arc, or Chromium — auto-detected, or set `CHROME_PATH`). **No Playwright, no Puppeteer, no 300MB browser downloads.**
 
+Run directly from GitHub today (no npm publish needed):
+
 ```bash
-npm install -g user-stampede
+npx github:Trellys-LLC/user-stampede browser start --url http://localhost:3000
 ```
 
-Or run directly with `npx user-stampede`.
+Or install globally from GitHub:
+
+```bash
+npm install -g github:Trellys-LLC/user-stampede
+```
+
+*(Once published to npm, `npx user-stampede` and `npm install -g user-stampede` will work directly too.)*
 
 ---
 
