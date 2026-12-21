@@ -1,0 +1,38 @@
+# Example user-stampede config for testing full interactive UI flows (forms, search, onboarding)
+# Run with:
+#   npx user-stampede run examples/stampede-flow.yaml --scenario flow --model-url http://127.0.0.1:11434/v1 --model llava --protocol openai
+#   npx user-stampede run examples/stampede-flow.yaml --scenario flow --mobile
+
+url: http://localhost:3000
+viewport:
+  width: 1280
+  height: 800
+colorScheme: light
+
+personas:
+  new_user: "Busy first-time visitor who skims quickly and abandons confusing forms."
+  mobile_commuter: "Someone checking the app on a phone with one thumb."
+
+tasks:
+  - id: signup_flow
+    goal: "Create a new free account using email test@example.com and reach the welcome screen."
+    startPath: /
+    checkpoints:
+      - id: opened_signup
+        match:
+          urlRegex: "/signup"
+      - id: reached_welcome
+        match:
+          selectorVisible: "#welcome-banner"
+    match:
+      urlRegex: "/welcome"
+
+  - id: search_flow
+    goal: "Search for 'invoice' and open the matching result."
+    startPath: /dashboard
+    checkpoints:
+      - id: saw_results
+        match:
+          urlRegex: "/search\\?"
+    match:
+      urlRegex: "/invoices"

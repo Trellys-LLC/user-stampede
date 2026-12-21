@@ -29,11 +29,13 @@ export interface StartDaemonOptions {
   mode?: BlindMode;
   width?: number;
   height?: number;
+  mobile?: boolean;
   hideSelectors?: string[];
   markerSelector?: string;
   shotDir?: string;
   headless?: boolean;
   executablePath?: string;
+  cdpUrl?: string;
   idleMs?: number;
 }
 
@@ -166,11 +168,13 @@ export async function startSessionDaemon(opts: StartDaemonOptions): Promise<Reco
     mode: opts.mode ?? "ruler",
     width: opts.width ?? 1280,
     height: opts.height ?? 800,
+    mobile: Boolean(opts.mobile),
     hideSelectors: opts.hideSelectors ?? [],
     markerSelector: opts.markerSelector ?? DEFAULT_MARKER_SELECTOR,
     shotDir,
     headless: opts.headless ?? true,
     executablePath: opts.executablePath,
+    cdpUrl: opts.cdpUrl,
     idleMs: opts.idleMs ?? 30 * 60 * 1000,
   });
 
@@ -245,21 +249,25 @@ export async function runDaemonProcess(configJson: string): Promise<void> {
     mode: BlindMode;
     width: number;
     height: number;
+    mobile?: boolean;
     hideSelectors: string[];
     markerSelector: string;
     shotDir: string;
     headless: boolean;
     executablePath?: string;
+    cdpUrl?: string;
     idleMs: number;
   };
 
   const browser = await BlindBrowser.launch({
     headless: cfg.headless,
     executablePath: cfg.executablePath,
+    cdpUrl: cfg.cdpUrl,
   });
 
   const session: BlindSession = await browser.newSession({
-    viewport: { width: cfg.width, height: cfg.height },
+    viewport: { width: cfg.width, height: cfg.height, mobile: Boolean(cfg.mobile) },
+    mobile: Boolean(cfg.mobile),
     storageState: cfg.authPath,
     hideSelectors: cfg.hideSelectors,
     markerSelector: cfg.markerSelector,
@@ -390,6 +398,44 @@ export async function runDaemonProcess(configJson: string): Promise<void> {
         await session.scroll(dy);
         step += 1;
         reply(200, await takeShot(currentMode));
+        return;
+      }
+
+      if (cmd === "type") {
+        if (typeof body.text !== "string") {
+          throw new Error("type requires a text string.");
+        }
+        if (typeof body.marker === "number") {
+          if (!lastJudgeShot || lastJudgeShot.markers.length === 0) {
+            throw new Error("No numbered markers available. Take a shot with --markers first.");
+          }
+          await session.typeText(body.text, { marker: body.marker, markers: lastJudgeShot.markers }, DEFAULT_SETTLE_MS);
+        } else if (typeof body.x === "number" && typeof body.y === "number") {
+          await session.typeText(body.text, { x: body.x, y: body.y }, DEFAULT_SETTLE_MS);
+        } else {
+          await session.typeText(body.text, undefined, DEFAULT_SETTLE_MS);
+        }
+        step += 1;
+        reply(200, await takeShot(currentMode));
+        return;
+      }
+
+      if (cmd === "press") {
+        if (typeof body.key !== "string" || !body.key.trim()) {
+          throw new Error("press requires a key name (e.g., Enter, Tab, Escape).");
+        }
+        const navigated = await session.pressKey(body.key.trim(), DEFAULT_SETTLE_MS);
+        step += 1;
+        const shot = await takeShot(currentMode);
+        reply(200, { ...shot, navigated });
+        return;
+      }
+
+      if (cmd === "back") {
+        const navigated = await session.goBack(DEFAULT_SETTLE_MS);
+        step += 1;
+        const shot = await takeShot(currentMode);
+        reply(200, { ...shot, navigated });
         return;
       }
 

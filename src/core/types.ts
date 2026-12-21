@@ -17,11 +17,17 @@ export interface TaskMatch {
   selectorVisible?: string;
 }
 
+export interface CheckpointDef {
+  id: string;
+  match: TaskMatch;
+}
+
 export interface TaskDef {
   id: string;
   goal: string;
   startPath?: string;
   match: TaskMatch;
+  checkpoints?: CheckpointDef[];
 }
 
 export interface VariantDef {
@@ -35,12 +41,15 @@ export interface ScenarioPreset {
   mode?: BlindMode;
   maxSteps?: number;
   allowHover?: boolean;
+  allowType?: boolean;
+  allowBack?: boolean;
   markerSelector?: string;
 }
 
 export interface ViewportConfig {
   width: number;
   height: number;
+  mobile?: boolean;
 }
 
 export interface AuthConfig {
@@ -56,6 +65,8 @@ export interface StampedeConfig {
   markerSelector?: string;
   mode?: BlindMode;
   allowHover?: boolean;
+  allowType?: boolean;
+  allowBack?: boolean;
   maxSteps?: number;
   settleMs?: number;
   variants?: Record<string, VariantDef>;
@@ -101,6 +112,9 @@ export type StepAction =
   | { type: "click"; x: number; y: number }
   | { type: "hover"; x: number; y: number }
   | { type: "scroll"; dy: number }
+  | { type: "type"; text: string; marker?: number; x?: number; y?: number }
+  | { type: "press"; key: string }
+  | { type: "back" }
   | { type: "done"; reason?: string };
 
 export interface ModelDecision {
@@ -118,6 +132,8 @@ export interface DecideInput {
   history: string[];
   activeMarkerIndices?: number[];
   allowHover: boolean;
+  allowType?: boolean;
+  allowBack?: boolean;
   allowDone: boolean;
 }
 
@@ -144,6 +160,8 @@ export interface ResolvedScenario {
   mode: BlindMode;
   maxSteps: number;
   allowHover: boolean;
+  allowType: boolean;
+  allowBack: boolean;
   markerSelector: string;
 }
 
@@ -215,6 +233,7 @@ export type JournalEntry =
       steps: number;
       totalModelMs: number;
       finalScreenshotPath: string;
+      checkpointsHit?: string[];
       error?: string;
     }
   | {
@@ -235,6 +254,9 @@ export interface RestrictedBrowserContext {
   click(x: number, y: number): Promise<{ navigated: boolean }>;
   hover(x: number, y: number): Promise<void>;
   scroll(dy: number): Promise<void>;
+  typeText(text: string, target?: { marker: number } | { x: number; y: number }): Promise<void>;
+  pressKey(key: string): Promise<{ navigated: boolean }>;
+  goBack(): Promise<{ navigated: boolean }>;
   checkMatch(match: TaskMatch): Promise<{ passed: boolean }>;
 }
 

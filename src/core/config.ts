@@ -15,14 +15,38 @@ import type {
 export const DEFAULT_MARKER_SELECTOR =
   'a, button, [role="button"], [role="link"], [role="tab"], input[type="submit"], summary';
 
+export const MENU_TREE_MARKER_SELECTOR =
+  'nav a, nav button, aside a, aside button, [role="navigation"] a, [role="navigation"] button, [role="menuitem"]';
+
+export const FLOW_MARKER_SELECTOR =
+  'a, button, [role="button"], [role="link"], [role="tab"], input:not([type="hidden"]), textarea, select, summary';
+
+export const MOBILE_VIEWPORT = { width: 390, height: 844, mobile: true };
+
 export const HARD_MAX_STEPS = 40;
 export const DEFAULT_MAX_STEPS = 5;
 export const DEFAULT_SETTLE_MS = 450;
 
-export const BUILTIN_SCENARIOS: Record<string, Required<Omit<ScenarioPreset, "markerSelector">>> = {
-  "icon-clarity": { mode: "markers", maxSteps: 1, allowHover: false },
-  "first-click": { mode: "markers", maxSteps: 1, allowHover: false },
-  "full-walk": { mode: "markers", maxSteps: 5, allowHover: true },
+export const BUILTIN_SCENARIOS: Record<string, ScenarioPreset> = {
+  "icon-clarity": { mode: "markers", maxSteps: 1, allowHover: false, allowType: false, allowBack: false },
+  "first-click": { mode: "markers", maxSteps: 1, allowHover: false, allowType: false, allowBack: false },
+  "menu-tree": {
+    mode: "markers",
+    maxSteps: 4,
+    allowHover: false,
+    allowType: false,
+    allowBack: true,
+    markerSelector: MENU_TREE_MARKER_SELECTOR,
+  },
+  "full-walk": { mode: "markers", maxSteps: 6, allowHover: true, allowType: false, allowBack: true },
+  flow: {
+    mode: "markers",
+    maxSteps: 12,
+    allowHover: true,
+    allowType: true,
+    allowBack: true,
+    markerSelector: FLOW_MARKER_SELECTOR,
+  },
 };
 
 const TOP_LEVEL_KEYS = new Set([
@@ -34,6 +58,8 @@ const TOP_LEVEL_KEYS = new Set([
   "markerSelector",
   "mode",
   "allowHover",
+  "allowType",
+  "allowBack",
   "maxSteps",
   "settleMs",
   "variants",
@@ -43,13 +69,14 @@ const TOP_LEVEL_KEYS = new Set([
   "model",
 ]);
 
-const VIEWPORT_KEYS = new Set(["width", "height"]);
+const VIEWPORT_KEYS = new Set(["width", "height", "mobile"]);
 const AUTH_KEYS = new Set(["storageState"]);
 const MODEL_KEYS = new Set(["protocol", "baseUrl", "model", "apiKeyEnv", "headers", "timeoutMs"]);
-const TASK_KEYS = new Set(["id", "goal", "startPath", "match"]);
+const TASK_KEYS = new Set(["id", "goal", "startPath", "match", "checkpoints"]);
+const CHECKPOINT_KEYS = new Set(["id", "match"]);
 const MATCH_KEYS = new Set(["urlRegex", "selectorVisible"]);
 const VARIANT_KEYS = new Set(["url", "path", "query", "localStorage"]);
-const SCENARIO_KEYS = new Set(["mode", "maxSteps", "allowHover", "markerSelector"]);
+const SCENARIO_KEYS = new Set(["mode", "maxSteps", "allowHover", "allowType", "allowBack", "markerSelector"]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -119,6 +146,34 @@ function validateModel(raw: unknown, context: string): ModelConfig {
   };
 }
 
+function validateMatch(raw: unknown, ctx: string): TaskDef["match"] {
+  if (!isPlainObject(raw)) {
+    throw new Error(`${ctx} is required and must be an object with urlRegex and/or selectorVisible.`);
+  }
+  rejectUnknownKeys(raw, MATCH_KEYS, ctx);
+  const { urlRegex, selectorVisible } = raw;
+  if (urlRegex === undefined && selectorVisible === undefined) {
+    throw new Error(`${ctx} must specify at least one of urlRegex or selectorVisible.`);
+  }
+  if (urlRegex !== undefined) {
+    if (typeof urlRegex !== "string" || urlRegex.trim() === "") {
+      throw new Error(`${ctx}.urlRegex must be a non-empty string.`);
+    }
+    try {
+      new RegExp(urlRegex);
+    } catch (err) {
+      throw new Error(`${ctx}.urlRegex is not a valid regex: ${(err as Error).message}`);
+    }
+  }
+  if (selectorVisible !== undefined && (typeof selectorVisible !== "string" || selectorVisible.trim() === "")) {
+    throw new Error(`${ctx}.selectorVisible must be a non-empty string.`);
+  }
+  return {
+    urlRegex: urlRegex as string | undefined,
+    selectorVisible: selectorVisible as string | undefined,
+  };
+}
+
 function validateTask(raw: unknown, index: number): TaskDef {
   const ctx = `tasks[${index}]`;
   if (!isPlainObject(raw)) {
@@ -134,35 +189,31 @@ function validateTask(raw: unknown, index: number): TaskDef {
   if (raw.startPath !== undefined && typeof raw.startPath !== "string") {
     throw new Error(`${ctx}.startPath must be a string.`);
   }
-  if (!isPlainObject(raw.match)) {
-    throw new Error(`${ctx}.match is required and must be an object with urlRegex and/or selectorVisible.`);
-  }
-  rejectUnknownKeys(raw.match, MATCH_KEYS, `${ctx}.match`);
-  const { urlRegex, selectorVisible } = raw.match;
-  if (urlRegex === undefined && selectorVisible === undefined) {
-    throw new Error(`${ctx}.match must specify at least one of urlRegex or selectorVisible.`);
-  }
-  if (urlRegex !== undefined) {
-    if (typeof urlRegex !== "string" || urlRegex.trim() === "") {
-      throw new Error(`${ctx}.match.urlRegex must be a non-empty string.`);
+  const match = validateMatch(raw.match, `${ctx}.match`);
+  let checkpoints: TaskDef["checkpoints"];
+  if (raw.checkpoints !== undefined) {
+    if (!Array.isArray(raw.checkpoints)) {
+      throw new Error(`${ctx}.checkpoints must be an array.`);
     }
-    try {
-      new RegExp(urlRegex);
-    } catch (err) {
-      throw new Error(`${ctx}.match.urlRegex is not a valid regex: ${(err as Error).message}`);
-    }
-  }
-  if (selectorVisible !== undefined && (typeof selectorVisible !== "string" || selectorVisible.trim() === "")) {
-    throw new Error(`${ctx}.match.selectorVisible must be a non-empty string.`);
+    const cpIds = new Set<string>();
+    checkpoints = raw.checkpoints.map((cp, ci) => {
+      const cpCtx = `${ctx}.checkpoints[${ci}]`;
+      if (!isPlainObject(cp)) throw new Error(`${cpCtx} must be an object.`);
+      rejectUnknownKeys(cp, CHECKPOINT_KEYS, cpCtx);
+      if (typeof cp.id !== "string" || cp.id.trim() === "") {
+        throw new Error(`${cpCtx}.id is required and must be a non-empty string.`);
+      }
+      if (cpIds.has(cp.id)) throw new Error(`Duplicate checkpoint id "${cp.id}" in ${ctx}.`);
+      cpIds.add(cp.id);
+      return { id: cp.id.trim(), match: validateMatch(cp.match, `${cpCtx}.match`) };
+    });
   }
   return {
     id: raw.id.trim(),
     goal: raw.goal.trim(),
     startPath: raw.startPath,
-    match: {
-      urlRegex: urlRegex as string | undefined,
-      selectorVisible: selectorVisible as string | undefined,
-    },
+    match,
+    ...(checkpoints ? { checkpoints } : {}),
   };
 }
 
@@ -203,6 +254,14 @@ function validateScenarioPreset(name: string, raw: unknown): ScenarioPreset {
   if (raw.allowHover !== undefined) {
     if (typeof raw.allowHover !== "boolean") throw new Error(`${ctx}.allowHover must be a boolean.`);
     preset.allowHover = raw.allowHover;
+  }
+  if (raw.allowType !== undefined) {
+    if (typeof raw.allowType !== "boolean") throw new Error(`${ctx}.allowType must be a boolean.`);
+    preset.allowType = raw.allowType;
+  }
+  if (raw.allowBack !== undefined) {
+    if (typeof raw.allowBack !== "boolean") throw new Error(`${ctx}.allowBack must be a boolean.`);
+    preset.allowBack = raw.allowBack;
   }
   if (raw.markerSelector !== undefined) {
     if (typeof raw.markerSelector !== "string" || raw.markerSelector.trim() === "") {
@@ -246,11 +305,14 @@ export function loadConfig(filePath: string): StampedeConfig {
   if (parsed.viewport !== undefined) {
     if (!isPlainObject(parsed.viewport)) throw new Error("config.viewport must be an object.");
     rejectUnknownKeys(parsed.viewport, VIEWPORT_KEYS, "config.viewport");
-    const { width, height } = parsed.viewport;
+    const { width, height, mobile } = parsed.viewport;
     if (typeof width !== "number" || width <= 0 || typeof height !== "number" || height <= 0) {
       throw new Error("config.viewport requires positive numeric width and height.");
     }
-    viewport = { width, height };
+    if (mobile !== undefined && typeof mobile !== "boolean") {
+      throw new Error("config.viewport.mobile must be a boolean.");
+    }
+    viewport = { width, height, ...(mobile !== undefined ? { mobile } : {}) };
   }
 
   if (parsed.colorScheme !== undefined && parsed.colorScheme !== "light" && parsed.colorScheme !== "dark") {
@@ -287,6 +349,12 @@ export function loadConfig(filePath: string): StampedeConfig {
   const maxSteps = parsed.maxSteps !== undefined ? assertMaxSteps(parsed.maxSteps, "config") : undefined;
   if (parsed.allowHover !== undefined && typeof parsed.allowHover !== "boolean") {
     throw new Error("config.allowHover must be a boolean.");
+  }
+  if (parsed.allowType !== undefined && typeof parsed.allowType !== "boolean") {
+    throw new Error("config.allowType must be a boolean.");
+  }
+  if (parsed.allowBack !== undefined && typeof parsed.allowBack !== "boolean") {
+    throw new Error("config.allowBack must be a boolean.");
   }
   if (parsed.settleMs !== undefined && (typeof parsed.settleMs !== "number" || parsed.settleMs < 0)) {
     throw new Error("config.settleMs must be a non-negative number.");
@@ -339,6 +407,8 @@ export function loadConfig(filePath: string): StampedeConfig {
     markerSelector: parsed.markerSelector as string | undefined,
     mode,
     allowHover: parsed.allowHover as boolean | undefined,
+    allowType: parsed.allowType as boolean | undefined,
+    allowBack: parsed.allowBack as boolean | undefined,
     maxSteps,
     settleMs: parsed.settleMs as number | undefined,
     variants,
@@ -381,6 +451,8 @@ export function resolveScenario(name: string | undefined, config: StampedeConfig
     mode: preset.mode ?? config.mode ?? "markers",
     maxSteps: preset.maxSteps ?? config.maxSteps ?? DEFAULT_MAX_STEPS,
     allowHover: preset.allowHover ?? config.allowHover ?? true,
+    allowType: preset.allowType ?? config.allowType ?? false,
+    allowBack: preset.allowBack ?? config.allowBack ?? false,
     markerSelector: preset.markerSelector ?? config.markerSelector ?? DEFAULT_MARKER_SELECTOR,
   };
 }

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { loadConfig } from "./core/config.js";
+import { loadConfig, MOBILE_VIEWPORT } from "./core/config.js";
 import { formatSummaryTable, readJournal, sampleTrialsForVerify, summarizeJournal } from "./core/journal.js";
 import { createModelClient, doctorCheck } from "./core/model.js";
 import { runStampede } from "./core/runner.js";
@@ -22,10 +22,15 @@ const VERSION = "0.1.0";
 const HELP_TEXT = `user-stampede v${VERSION} — Vision-only blind usability testing CLI
 
 Usage:
-  user-stampede browser start --url <url> [--session <id>] [--auth <file>] [--mode ruler|markers] [--width 1280] [--height 800] [--hide <css>] [--out <dir>] [--headed]
+  user-stampede browser start --url <url> [--session <id>] [--auth <file>] [--mode ruler|markers]
+                              [--width 1280] [--height 800] [--mobile] [--cdp-url <url>]
+                              [--hide <css>] [--marker-selector <css>] [--out <dir>] [--headed]
   user-stampede browser shot [--session <id>] [--markers | --ruler]
   user-stampede browser click (<x> <y> | --marker <N>) [--session <id>]
   user-stampede browser hover <x> <y> [--session <id>]
+  user-stampede browser type <text> [--marker <N> | --x <x> --y <y>] [--session <id>]
+  user-stampede browser press <key> [--session <id>]
+  user-stampede browser back [--session <id>]
   user-stampede browser scroll [dy] [--session <id>]
   user-stampede browser goto <url> [--session <id>]
   user-stampede browser save-state <path> [--session <id>]
@@ -33,10 +38,10 @@ Usage:
   user-stampede browser list
   user-stampede browser clean [--all]
 
-  user-stampede run <config> [--scenario first-click|icon-clarity|full-walk|./custom.mjs]
-                             [--variants a,b] [--personas p1,p2] [--runs N]
+  user-stampede run <config> [--scenario icon-clarity|first-click|menu-tree|full-walk|flow|./custom.mjs]
+                             [--variants a,b] [--personas p1,p2] [--runs N] [--mobile] [--cdp-url <url>]
                              [--model-url URL] [--model NAME] [--protocol systemone|openai] [--api-key-env ENV]
-                             [--max-steps N] [--resume <runDir>] [--out <dir>] [--json]
+                             [--max-steps N] [--resume <runDir>] [--no-report] [--out <dir>] [--json]
 
   user-stampede doctor [--config <config>] [--model-url URL] [--model NAME] [--protocol systemone|openai] [--api-key-env ENV]
   user-stampede verify <runDir> [--sample N] [--json]
@@ -143,8 +148,10 @@ async function handleBrowser(args: string[]): Promise<void> {
         session: { type: "string", default: "default" },
         auth: { type: "string" },
         mode: { type: "string", default: "ruler" },
-        width: { type: "string", default: "1280" },
-        height: { type: "string", default: "800" },
+        width: { type: "string" },
+        height: { type: "string" },
+        mobile: { type: "boolean", default: false },
+        "cdp-url": { type: "string" },
         hide: { type: "string", multiple: true },
         "marker-selector": { type: "string" },
         out: { type: "string" },
@@ -156,14 +163,18 @@ async function handleBrowser(args: string[]): Promise<void> {
     if (values.mode !== "ruler" && values.mode !== "markers") {
       throw new Error(`Invalid --mode "${values.mode}". Expected "ruler" or "markers".`);
     }
+    const width = values.width ? Number(values.width) : values.mobile ? MOBILE_VIEWPORT.width : 1280;
+    const height = values.height ? Number(values.height) : values.mobile ? MOBILE_VIEWPORT.height : 800;
     const result = await startSessionDaemon({
       cliEntryPath: CLI_PATH,
       url: values.url,
       sessionId: values.session,
       authPath: values.auth,
       mode: values.mode as BlindMode,
-      width: Number(values.width),
-      height: Number(values.height),
+      width,
+      height,
+      mobile: values.mobile,
+      cdpUrl: values["cdp-url"],
       hideSelectors: values.hide,
       markerSelector: values["marker-selector"],
       shotDir: values.out,
@@ -243,6 +254,51 @@ async function handleBrowser(args: string[]): Promise<void> {
     return;
   }
 
+  if (sub === "type") {
+    const { values, positionals } = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        session: { type: "string", default: "default" },
+        marker: { type: "string" },
+        x: { type: "string" },
+        y: { type: "string" },
+      },
+      strict: true,
+    });
+    if (!positionals.length) throw new Error("browser type requires <text>.");
+    const payload: Record<string, unknown> = { text: positionals.join(" ") };
+    if (values.marker !== undefined) payload.marker = Number(values.marker);
+    if (values.x !== undefined && values.y !== undefined) {
+      payload.x = Number(values.x);
+      payload.y = Number(values.y);
+    }
+    printJson(await sendSessionCommand(values.session!, "type", payload));
+    return;
+  }
+
+  if (sub === "press") {
+    const { values, positionals } = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: { session: { type: "string", default: "default" } },
+      strict: true,
+    });
+    if (!positionals[0]) throw new Error("browser press requires <key> (e.g., Enter, Tab, Escape).");
+    printJson(await sendSessionCommand(values.session!, "press", { key: positionals[0] }));
+    return;
+  }
+
+  if (sub === "back") {
+    const { values } = parseArgs({
+      args: rest,
+      options: { session: { type: "string", default: "default" } },
+      strict: true,
+    });
+    printJson(await sendSessionCommand(values.session!, "back"));
+    return;
+  }
+
   if (sub === "goto") {
     const { values, positionals } = parseArgs({
       args: rest,
@@ -305,12 +361,15 @@ async function handleRun(args: string[]): Promise<void> {
       variants: { type: "string" },
       personas: { type: "string" },
       runs: { type: "string" },
+      mobile: { type: "boolean", default: false },
+      "cdp-url": { type: "string" },
       "model-url": { type: "string" },
       model: { type: "string" },
       protocol: { type: "string" },
       "api-key-env": { type: "string" },
       "max-steps": { type: "string" },
       resume: { type: "string" },
+      "no-report": { type: "boolean", default: false },
       out: { type: "string" },
       headed: { type: "boolean", default: false },
       json: { type: "boolean", default: false },
@@ -330,6 +389,9 @@ async function handleRun(args: string[]): Promise<void> {
     personas: parseCsv(values.personas),
     runs: values.runs ? Number(values.runs) : undefined,
     maxSteps: values["max-steps"] ? Number(values["max-steps"]) : undefined,
+    mobile: values.mobile,
+    cdpUrl: values["cdp-url"],
+    noReport: values["no-report"],
     model,
     outDir: values.out,
     resumeDir: values.resume,
@@ -341,6 +403,7 @@ async function handleRun(args: string[]): Promise<void> {
   } else {
     process.stdout.write(`${formatSummaryTable(result.summary)}\n\n`);
     process.stdout.write(`Journal: ${result.journalPath}\n`);
+    if (result.reportPath) process.stdout.write(`Report:  ${result.reportPath}\n`);
     process.stdout.write(`Verify:  user-stampede verify ${result.runDir} --sample 5\n`);
   }
 }

@@ -70,10 +70,12 @@ function normalizeCookiesForCdp(cookies: StorageStateCookie[]): Array<Record<str
 export interface BrowserLaunchOptions {
   headless?: boolean;
   executablePath?: string;
+  cdpUrl?: string;
 }
 
 export interface SessionOptions {
   viewport?: ViewportConfig;
+  mobile?: boolean;
   colorScheme?: "light" | "dark";
   storageState?: string;
   hideSelectors?: string[];
@@ -81,6 +83,19 @@ export interface SessionOptions {
   localStorage?: Record<string, string>;
   settleMs?: number;
 }
+
+const KEY_DEFS: Record<string, { key: string; code: string; vk: number; text?: string }> = {
+  Enter: { key: "Enter", code: "Enter", vk: 13, text: "\r" },
+  Tab: { key: "Tab", code: "Tab", vk: 9 },
+  Escape: { key: "Escape", code: "Escape", vk: 27 },
+  Backspace: { key: "Backspace", code: "Backspace", vk: 8 },
+  Delete: { key: "Delete", code: "Delete", vk: 46 },
+  Space: { key: " ", code: "Space", vk: 32, text: " " },
+  ArrowDown: { key: "ArrowDown", code: "ArrowDown", vk: 40 },
+  ArrowUp: { key: "ArrowUp", code: "ArrowUp", vk: 38 },
+  ArrowLeft: { key: "ArrowLeft", code: "ArrowLeft", vk: 37 },
+  ArrowRight: { key: "ArrowRight", code: "ArrowRight", vk: 39 },
+};
 
 export class BlindBrowser {
   private readonly handle: ChromeCdpHandle;
@@ -121,11 +136,15 @@ export class BlindBrowser {
     await this.cdp.send("Page.enable", {}, sessionId);
     await this.cdp.send("Runtime.enable", {}, sessionId);
     await this.cdp.send("Network.enable", {}, sessionId);
+    const mobile = Boolean(opts.mobile ?? viewport.mobile);
     await this.cdp.send(
       "Emulation.setDeviceMetricsOverride",
-      { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: false },
+      { width: viewport.width, height: viewport.height, deviceScaleFactor: mobile ? 2 : 1, mobile },
       sessionId
     );
+    if (mobile) {
+      await this.cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true }, sessionId);
+    }
     await this.cdp.send(
       "Emulation.setEmulatedMedia",
       { features: [{ name: "prefers-color-scheme", value: colorScheme }] },
@@ -391,7 +410,13 @@ export class BlindSession {
             if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) < 0.2) continue;
             const cx = Math.min(Math.max(Math.round(rect.left + rect.width / 2), 1), vw - 1);
             const cy = Math.min(Math.max(Math.round(rect.top + rect.height / 2), 1), vh - 1);
-            const rawLabel = el.getAttribute("aria-label") || el.getAttribute("title") || el.innerText || "";
+            const rawLabel =
+              el.getAttribute("aria-label") ||
+              el.getAttribute("placeholder") ||
+              el.getAttribute("title") ||
+              el.getAttribute("name") ||
+              el.innerText ||
+              "";
             items.push({
               index: items.length + 1,
               x: cx,
@@ -522,6 +547,108 @@ export class BlindSession {
       this.sessionId
     );
     await sleep(settleMs);
+  }
+
+  async typeText(
+    text: string,
+    target?: { x: number; y: number } | { marker: number; markers: BlindMarker[] },
+    settleMs = 150
+  ): Promise<void> {
+    if (target) {
+      if ("marker" in target) {
+        const m = target.markers[target.marker - 1];
+        if (!m) {
+          throw new Error(`Invalid marker index ${target.marker} (available: 1..${target.markers.length}).`);
+        }
+        await this.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: m.x, y: m.y }, this.sessionId);
+        await this.cdp.send(
+          "Input.dispatchMouseEvent",
+          { type: "mousePressed", x: m.x, y: m.y, button: "left", clickCount: 1 },
+          this.sessionId
+        );
+        await this.cdp.send(
+          "Input.dispatchMouseEvent",
+          { type: "mouseReleased", x: m.x, y: m.y, button: "left", clickCount: 1 },
+          this.sessionId
+        );
+      } else {
+        await this.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: target.x, y: target.y }, this.sessionId);
+        await this.cdp.send(
+          "Input.dispatchMouseEvent",
+          { type: "mousePressed", x: target.x, y: target.y, button: "left", clickCount: 1 },
+          this.sessionId
+        );
+        await this.cdp.send(
+          "Input.dispatchMouseEvent",
+          { type: "mouseReleased", x: target.x, y: target.y, button: "left", clickCount: 1 },
+          this.sessionId
+        );
+      }
+      await sleep(100);
+    }
+    await this.cdp.send("Input.insertText", { text }, this.sessionId);
+    if (settleMs > 0) await sleep(settleMs);
+  }
+
+  async pressKey(key: string, settleMs = this.settleMs): Promise<boolean> {
+    const prevUrl = await this.getUrl().catch(() => "");
+    const def = KEY_DEFS[key] ?? {
+      key,
+      code: key.length === 1 ? `Key${key.toUpperCase()}` : key,
+      vk: key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0,
+      text: key.length === 1 ? key : undefined,
+    };
+    await this.cdp.send(
+      "Input.dispatchKeyEvent",
+      {
+        type: "rawKeyDown",
+        key: def.key,
+        code: def.code,
+        windowsVirtualKeyCode: def.vk,
+        nativeVirtualKeyCode: def.vk,
+        ...(def.text ? { text: def.text, unmodifiedText: def.text } : {}),
+      },
+      this.sessionId
+    );
+    if (def.text) {
+      await this.cdp.send(
+        "Input.dispatchKeyEvent",
+        {
+          type: "char",
+          key: def.key,
+          code: def.code,
+          text: def.text,
+          unmodifiedText: def.text,
+        },
+        this.sessionId
+      );
+    }
+    await this.cdp.send(
+      "Input.dispatchKeyEvent",
+      {
+        type: "keyUp",
+        key: def.key,
+        code: def.code,
+        windowsVirtualKeyCode: def.vk,
+        nativeVirtualKeyCode: def.vk,
+      },
+      this.sessionId
+    );
+    return this.waitAfterAction(prevUrl, settleMs);
+  }
+
+  async goBack(settleMs = this.settleMs): Promise<boolean> {
+    const prevUrl = await this.getUrl().catch(() => "");
+    const history = await this.cdp.send<{
+      currentIndex: number;
+      entries: Array<{ id: number; url: string }>;
+    }>("Page.getNavigationHistory", {}, this.sessionId);
+    if (!history || history.currentIndex <= 0) {
+      return false;
+    }
+    const prevEntry = history.entries[history.currentIndex - 1];
+    await this.cdp.send("Page.navigateToHistoryEntry", { entryId: prevEntry.id }, this.sessionId);
+    return this.waitAfterAction(prevUrl, settleMs);
   }
 
   async saveState(filePath: string): Promise<string> {

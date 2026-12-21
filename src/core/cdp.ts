@@ -17,11 +17,13 @@ type EventHandler = (params: Record<string, unknown>) => void;
 export interface ChromeLaunchOptions {
   headless?: boolean;
   executablePath?: string;
+  cdpUrl?: string;
 }
 
 export interface ChromeCdpHandle {
   cdp: CdpConnection;
   executablePath: string;
+  wsUrl: string;
   close(): Promise<void>;
 }
 
@@ -287,7 +289,37 @@ export class CdpConnection {
   }
 }
 
+export async function connectChromeCdp(cdpUrl: string): Promise<ChromeCdpHandle> {
+  const trimmed = cdpUrl.trim();
+  let wsUrl = trimmed;
+  if (/^https?:\/\//i.test(trimmed)) {
+    const versionUrl = `${trimmed.replace(/\/+$/, "")}/json/version`;
+    const res = await fetch(versionUrl, { signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) {
+      throw new Error(`Failed to fetch CDP version info from ${versionUrl} (${res.status})`);
+    }
+    const info = (await res.json()) as { webSocketDebuggerUrl?: string };
+    if (!info.webSocketDebuggerUrl) {
+      throw new Error(`No webSocketDebuggerUrl returned by ${versionUrl}`);
+    }
+    wsUrl = info.webSocketDebuggerUrl;
+  }
+  const cdp = await CdpConnection.connect(wsUrl);
+  return {
+    cdp,
+    executablePath: trimmed,
+    wsUrl,
+    async close(): Promise<void> {
+      // Never kill an externally managed Chrome instance — only detach our WebSocket.
+      cdp.close();
+    },
+  };
+}
+
 export async function launchChromeCdp(opts: ChromeLaunchOptions = {}): Promise<ChromeCdpHandle> {
+  if (opts.cdpUrl) {
+    return connectChromeCdp(opts.cdpUrl);
+  }
   const executablePath = findChromiumExecutable(opts.executablePath);
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "user-stampede-chrome-"));
   const headless = opts.headless ?? true;
@@ -397,5 +429,5 @@ export async function launchChromeCdp(opts: ChromeLaunchOptions = {}): Promise<C
     fs.rmSync(userDataDir, { recursive: true, force: true });
   }
 
-  return { cdp, executablePath, close };
+  return { cdp, executablePath, wsUrl, close };
 }

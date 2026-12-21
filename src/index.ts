@@ -1,11 +1,14 @@
 export { BlindBrowser, BlindSession, type BrowserLaunchOptions, type SessionOptions } from "./core/browser.js";
-export { findChromiumExecutable } from "./core/cdp.js";
+export { connectChromeCdp, findChromiumExecutable, launchChromeCdp } from "./core/cdp.js";
 export {
   BUILTIN_SCENARIOS,
   DEFAULT_MARKER_SELECTOR,
   DEFAULT_MAX_STEPS,
   DEFAULT_SETTLE_MS,
+  FLOW_MARKER_SELECTOR,
   HARD_MAX_STEPS,
+  MENU_TREE_MARKER_SELECTOR,
+  MOBILE_VIEWPORT,
   buildStartUrl,
   loadConfig,
   resolveScenario,
@@ -18,6 +21,7 @@ export {
   readJournal,
   sampleTrialsForVerify,
   summarizeJournal,
+  type CheckpointSummary,
   type FirstClickDistributionItem,
   type JournalWriter,
   type RunSummary,
@@ -26,6 +30,7 @@ export {
   type VerifyTrialSample,
 } from "./core/journal.js";
 export { createModelClient, doctorCheck } from "./core/model.js";
+export { generateHtmlReport } from "./core/report.js";
 export { runStampede, type RunOptions, type RunResult } from "./core/runner.js";
 export {
   SCHEMA_VERSION,
@@ -33,6 +38,7 @@ export {
   type BlindMarker,
   type BlindMode,
   type BlindShot,
+  type CheckpointDef,
   type CustomScenarioContext,
   type DecideInput,
   type DoctorResult,

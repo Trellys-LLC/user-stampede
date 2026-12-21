@@ -26,6 +26,13 @@ export interface FirstClickDistributionItem {
   label?: string;
 }
 
+export interface CheckpointSummary {
+  id: string;
+  hit: number;
+  total: number;
+  pct: number;
+}
+
 export interface TaskSummary {
   taskId: string;
   goal: string;
@@ -34,6 +41,7 @@ export interface TaskSummary {
   passRate: number;
   avgClicks: number;
   firstClicks: FirstClickDistributionItem[];
+  checkpoints?: CheckpointSummary[];
 }
 
 export interface RunSummary {
@@ -174,6 +182,8 @@ export function summarizeJournal(entries: JournalEntry[]): RunSummary {
       let key: string;
       if (s.action.type === "click_marker") key = `btn_${s.action.marker}`;
       else if (s.action.type === "click") key = `(${s.action.x},${s.action.y})`;
+      else if (s.action.type === "type") key = s.action.marker ? `type(btn_${s.action.marker})` : "type";
+      else if (s.action.type === "press") key = `press(${s.action.key})`;
       else key = s.action.type;
       const cur = dist.get(key) ?? { count: 0, label: s.clickedLabel };
       cur.count += 1;
@@ -188,6 +198,26 @@ export function summarizeJournal(entries: JournalEntry[]): RunSummary {
         pct: pct(info.count, list.length),
         ...(info.label ? { label: info.label } : {}),
       }));
+
+    const cpOrder: string[] = [];
+    const cpCounts = new Map<string, number>();
+    for (const f of list) {
+      for (const cpId of f.checkpointsHit ?? []) {
+        if (!cpCounts.has(cpId)) {
+          cpCounts.set(cpId, 0);
+          cpOrder.push(cpId);
+        }
+        cpCounts.set(cpId, (cpCounts.get(cpId) ?? 0) + 1);
+      }
+    }
+    const checkpoints: CheckpointSummary[] | undefined =
+      cpOrder.length > 0
+        ? cpOrder.map((id) => {
+            const hit = cpCounts.get(id) ?? 0;
+            return { id, hit, total: list.length, pct: pct(hit, list.length) };
+          })
+        : undefined;
+
     return {
       taskId,
       goal: list[0].goal,
@@ -196,6 +226,7 @@ export function summarizeJournal(entries: JournalEntry[]): RunSummary {
       passRate: pct(tPassed, list.length),
       avgClicks: list.length ? Number((tClicks / list.length).toFixed(2)) : 0,
       firstClicks,
+      ...(checkpoints ? { checkpoints } : {}),
     };
   });
 
@@ -263,6 +294,10 @@ export function formatSummaryTable(summary: RunSummary): string {
       lines.push(
         `${pad(t.taskId.slice(0, 15), 15)}  ${pad(`${t.passed}/${t.trials}`, 8)}  ${pad(`${t.passRate}%`, 7, true)}  ${topStr}`
       );
+      if (t.checkpoints?.length) {
+        const funnel = t.checkpoints.map((c) => `${c.id} ${c.hit}/${c.total}`).join(" -> ");
+        lines.push(`  funnel: ${funnel}`);
+      }
     }
   }
 

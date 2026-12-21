@@ -37,11 +37,18 @@ npx user-stampede browser start --url https://example.com
 npx user-stampede browser shot --markers
 npx user-stampede browser shot --ruler
 
-# Interact blindly
+# Interact blindly (navigation + form inputs)
 npx user-stampede browser click --marker 1
 npx user-stampede browser hover 120 240
 npx user-stampede browser click 120 240
+npx user-stampede browser type "test@example.com" --marker 2
+npx user-stampede browser press Enter
+npx user-stampede browser back
 npx user-stampede browser scroll 400
+
+# Mobile touch viewport (390x844) or attach to an already-running Chrome via CDP
+npx user-stampede browser start --url https://example.com --mobile
+npx user-stampede browser start --url https://example.com --cdp-url http://127.0.0.1:9222
 
 # Save login cookies once (for authenticated apps — no custom auth plugin needed)
 npx user-stampede browser save-state ./auth.json
@@ -70,17 +77,30 @@ Verify your chosen model endpoint before launching a sweep:
 npx user-stampede doctor --model-url http://127.0.0.1:8787 --protocol systemone
 ```
 
-Run built-in scenarios:
+Run built-in scenarios (covering both **menu-tree IA tests** and **full interactive UI flows**):
+
+| Scenario | What it tests | Default steps | Controls |
+|---|---|---|---|
+| `icon-clarity` | Cold icon recognition | `1` | Clickable controls (no hover) |
+| `first-click` | Cold first-click odds & heatmap | `1` | Clickable controls (no hover) |
+| `menu-tree` | Navigation / sidebar / IA tree only | `4` | `nav` / `aside` / `[role="menuitem"]` + `back` |
+| `full-walk` | Multi-step blind exploration across the UI | `6` | All clickable controls + `hover` + `back` |
+| `flow` | Full UI funnels (signup, search, checkout, modals) | `12` | Links, buttons, inputs, textareas, selects + `type` + `press` + `hover` + `back` |
 
 ```bash
-# One-click recognition / cold start (maxSteps: 1, numbered stickers)
+# Menu-tree / first-click IA tests
 npx user-stampede run stampede.yaml --scenario icon-clarity --model-url http://127.0.0.1:8787 --protocol systemone
 npx user-stampede run stampede.yaml --scenario first-click  --model-url http://127.0.0.1:8787 --protocol systemone
+npx user-stampede run stampede.yaml --scenario menu-tree    --model-url http://127.0.0.1:8787 --protocol systemone
 
-# Multi-step blind navigation (maxSteps: 5, hover allowed)
-npx user-stampede run stampede.yaml --scenario full-walk --model-url http://127.0.0.1:11434/v1 --model llava --protocol openai
+# Full interactive UI flow (with funnel checkpoints + form typing)
+npx user-stampede run examples/stampede-flow.yaml --scenario flow --model-url http://127.0.0.1:11434/v1 --model llava --protocol openai
 
-# A/B compare two UI variants (isolated BrowserContext per trial)
+# Mobile touch emulation (390x844) or attach to existing Chrome
+npx user-stampede run examples/stampede-flow.yaml --scenario flow --mobile
+npx user-stampede run stampede.yaml --scenario first-click --cdp-url http://127.0.0.1:9222
+
+# A/B compare two UI variants (isolated incognito context per trial)
 npx user-stampede run stampede.yaml --scenario first-click --variants icons,labeled
 
 # Monte Carlo repeat sweep (for statistical pass & first-click rates)
@@ -90,6 +110,11 @@ npx user-stampede run stampede.yaml --scenario first-click --runs 20
 npx user-stampede run stampede.yaml --scenario first-click --resume runs/<run-id>
 ```
 
+Every `run` writes three artifacts in `runs/<run-id>/`:
+- `report.html` — self-contained visual report (A/B deltas, funnel drop-off bars, first-click distributions, expandable step-by-step screenshot filmstrips; skip with `--no-report`).
+- `journal.jsonl` — append-only, resumable event log (`v: 1`).
+- `screenshots/` — every blind shot plus every trial's final landing screen for `user-stampede verify`.
+
 Spot-check saved evidence screenshots for any run:
 
 ```bash
@@ -98,7 +123,7 @@ npx user-stampede verify runs/<run-id> --sample 5
 
 ### Custom Scenarios
 
-Built-ins (`icon-clarity`, `first-click`, `full-walk`) are just config presets. To add a custom scenario in YAML, define it under `scenarios:`. If you need custom loop logic, pass a `.mjs`/`.js` file exporting `run(ctx)` (see [examples/custom-scenario.mjs](examples/custom-scenario.mjs)). The `ctx.browser` object is intentionally restricted — it never exposes the raw CDP session or DOM.
+Built-ins (`icon-clarity`, `first-click`, `menu-tree`, `full-walk`, `flow`) are just config presets. Add custom presets under `scenarios:` in YAML, or pass a `.mjs`/`.js` file exporting `run(ctx)` (see [examples/custom-scenario.mjs](examples/custom-scenario.mjs)). The `ctx.browser` object is intentionally restricted — it never exposes the raw CDP session or DOM.
 
 ---
 

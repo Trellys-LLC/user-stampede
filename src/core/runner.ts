@@ -2,7 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { BlindBrowser, type BlindSession } from "./browser.js";
-import { buildStartUrl, DEFAULT_SETTLE_MS, HARD_MAX_STEPS, loadConfig, resolveScenario } from "./config.js";
+import {
+  buildStartUrl,
+  DEFAULT_MARKER_SELECTOR,
+  DEFAULT_SETTLE_MS,
+  HARD_MAX_STEPS,
+  loadConfig,
+  MOBILE_VIEWPORT,
+  resolveScenario,
+} from "./config.js";
 import {
   completedTrialKeys,
   createJournal,
@@ -12,6 +20,7 @@ import {
   type RunSummary,
 } from "./journal.js";
 import { createModelClient } from "./model.js";
+import { generateHtmlReport } from "./report.js";
 import {
   SCHEMA_VERSION,
   type BlindMode,
@@ -22,6 +31,7 @@ import {
   type RestrictedBrowserContext,
   type StampedeConfig,
   type TaskMatch,
+  type ViewportConfig,
 } from "./types.js";
 
 export interface RunOptions {
@@ -32,12 +42,16 @@ export interface RunOptions {
   personas?: string[];
   runs?: number;
   maxSteps?: number;
+  viewport?: ViewportConfig;
+  mobile?: boolean;
   model?: ModelConfig;
   modelClient?: ModelClient;
   outDir?: string;
   resumeDir?: string;
+  noReport?: boolean;
   headless?: boolean;
   executablePath?: string;
+  cdpUrl?: string;
 }
 
 export interface RunResult {
@@ -45,6 +59,7 @@ export interface RunResult {
   runId: string;
   runDir: string;
   journalPath: string;
+  reportPath?: string;
   summary: RunSummary;
 }
 
@@ -110,6 +125,23 @@ function createRestrictedContext(
     async scroll(dy: number): Promise<void> {
       await session.scroll(dy);
     },
+    async typeText(text: string, target?: { marker: number } | { x: number; y: number }): Promise<void> {
+      if (target && "marker" in target) {
+        await session.typeText(text, { marker: target.marker, markers: lastMarkers }, settleMs);
+      } else if (target) {
+        await session.typeText(text, target, settleMs);
+      } else {
+        await session.typeText(text, undefined, settleMs);
+      }
+    },
+    async pressKey(key: string): Promise<{ navigated: boolean }> {
+      const navigated = await session.pressKey(key, settleMs);
+      return { navigated };
+    },
+    async goBack(): Promise<{ navigated: boolean }> {
+      const navigated = await session.goBack(settleMs);
+      return { navigated };
+    },
     async checkMatch(match: TaskMatch): Promise<{ passed: boolean }> {
       const res = await session.checkMatch(match);
       return { passed: res.passed };
@@ -131,9 +163,16 @@ export async function runStampede(opts: RunOptions): Promise<RunResult> {
         mode: config.mode ?? "markers",
         maxSteps: opts.maxSteps ?? config.maxSteps ?? 5,
         allowHover: config.allowHover ?? true,
-        markerSelector: config.markerSelector ?? 'a, button, [role="button"], [role="link"], [role="tab"], input[type="submit"], summary',
+        allowType: config.allowType ?? false,
+        allowBack: config.allowBack ?? true,
+        markerSelector: config.markerSelector ?? DEFAULT_MARKER_SELECTOR,
       }
     : resolveScenario(opts.scenario, config);
+
+  const effectiveViewport: ViewportConfig | undefined = opts.mobile
+    ? MOBILE_VIEWPORT
+    : opts.viewport ?? config.viewport;
+  const effectiveMobile = Boolean(opts.mobile ?? effectiveViewport?.mobile);
 
   const maxSteps = opts.maxSteps ?? scenario.maxSteps;
   if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > HARD_MAX_STEPS) {
@@ -219,6 +258,7 @@ export async function runStampede(opts: RunOptions): Promise<RunResult> {
   const browser = await BlindBrowser.launch({
     headless: opts.headless ?? true,
     executablePath: opts.executablePath,
+    cdpUrl: opts.cdpUrl,
   });
 
   try {
@@ -236,7 +276,8 @@ export async function runStampede(opts: RunOptions): Promise<RunResult> {
         throw new Error(`Custom scenario ${absScenario} must export a run(ctx) function.`);
       }
       const session = await browser.newSession({
-        viewport: config.viewport,
+        viewport: effectiveViewport,
+        mobile: effectiveMobile,
         colorScheme: config.colorScheme,
         storageState: config.auth?.storageState,
         hideSelectors: config.hideSelectors,
@@ -289,7 +330,8 @@ export async function runStampede(opts: RunOptions): Promise<RunResult> {
               });
 
               const session = await browser.newSession({
-                viewport: config.viewport,
+                viewport: effectiveViewport,
+                mobile: effectiveMobile,
                 colorScheme: config.colorScheme,
                 storageState: config.auth?.storageState,
                 hideSelectors: config.hideSelectors,
@@ -304,10 +346,21 @@ export async function runStampede(opts: RunOptions): Promise<RunResult> {
               let totalModelMs = 0;
               let error: string | undefined;
               let finalScreenshotPath = "";
+              const checkpointsHit = new Set<string>();
+
+              const recordCheckpoints = async () => {
+                if (!task.checkpoints?.length) return;
+                for (const cp of task.checkpoints) {
+                  if (checkpointsHit.has(cp.id)) continue;
+                  const res = await session.checkMatch(cp.match).catch(() => ({ passed: false }));
+                  if (res.passed) checkpointsHit.add(cp.id);
+                }
+              };
 
               try {
                 const startUrl = buildStartUrl(config.url, variant, task.startPath);
                 await session.goto(startUrl, settleMs);
+                await recordCheckpoints();
 
                 const history: string[] = [];
                 for (let step = 0; step < maxSteps; step++) {
@@ -328,6 +381,8 @@ export async function runStampede(opts: RunOptions): Promise<RunResult> {
                     history,
                     activeMarkerIndices,
                     allowHover: scenario.allowHover,
+                    allowType: scenario.allowType,
+                    allowBack: scenario.allowBack,
                     allowDone: maxSteps > 1,
                   });
 
@@ -356,10 +411,34 @@ export async function runStampede(opts: RunOptions): Promise<RunResult> {
                   } else if (act.type === "scroll") {
                     await session.scroll(act.dy);
                     history.push(`scroll(${act.dy})`);
+                  } else if (act.type === "type") {
+                    if (act.marker !== undefined) {
+                      const markerObj = judgeShot.markers[act.marker - 1];
+                      clickedLabel = markerObj?._secretLabel;
+                      await session.typeText(act.text, { marker: act.marker, markers: judgeShot.markers }, settleMs);
+                      history.push(`type(btn_${act.marker},"${act.text.slice(0, 20)}")`);
+                    } else if (act.x !== undefined && act.y !== undefined) {
+                      await session.typeText(act.text, { x: act.x, y: act.y }, settleMs);
+                      history.push(`type(${act.x},${act.y},"${act.text.slice(0, 20)}")`);
+                    } else {
+                      await session.typeText(act.text, undefined, settleMs);
+                      history.push(`type("${act.text.slice(0, 20)}")`);
+                    }
+                    hit = (await session.checkMatch(task.match)).passed;
+                  } else if (act.type === "press") {
+                    await session.pressKey(act.key, settleMs);
+                    history.push(`press(${act.key})`);
+                    hit = (await session.checkMatch(task.match)).passed;
+                  } else if (act.type === "back") {
+                    await session.goBack(settleMs);
+                    history.push("back");
+                    hit = (await session.checkMatch(task.match)).passed;
                   } else if (act.type === "done") {
                     hit = (await session.checkMatch(task.match)).passed;
                     history.push("done");
                   }
+
+                  await recordCheckpoints();
 
                   journal.append({
                     v: SCHEMA_VERSION,
@@ -421,6 +500,7 @@ export async function runStampede(opts: RunOptions): Promise<RunResult> {
                   steps,
                   totalModelMs,
                   finalScreenshotPath,
+                  ...(checkpointsHit.size > 0 ? { checkpointsHit: [...checkpointsHit] } : {}),
                   ...(error ? { error } : {}),
                 });
               }
@@ -446,11 +526,16 @@ export async function runStampede(opts: RunOptions): Promise<RunResult> {
     durationMs: Date.now() - startTime,
   });
 
+  const reportPath = opts.noReport
+    ? undefined
+    : generateHtmlReport(journal.runDir, allEntries, summary);
+
   return {
     v: SCHEMA_VERSION,
     runId,
     runDir: journal.runDir,
     journalPath: journal.journalPath,
+    ...(reportPath ? { reportPath } : {}),
     summary,
   };
 }

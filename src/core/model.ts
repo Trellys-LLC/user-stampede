@@ -89,13 +89,37 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
   return null;
 }
 
-function parseMarkerAction(content: string, markerCount: number, allowDone: boolean): StepAction | null {
+function parseMarkerAction(
+  content: string,
+  markerCount: number,
+  allowType: boolean,
+  allowBack: boolean,
+  allowDone: boolean
+): StepAction | null {
   const obj = parseJsonObject(content);
   if (obj) {
-    if (allowDone && obj.action === "done") {
+    const act = typeof obj.action === "string" ? obj.action.toLowerCase() : "";
+    if (allowDone && act === "done") {
       return { type: "done", reason: typeof obj.reason === "string" ? obj.reason : undefined };
     }
+    if (allowBack && act === "back") {
+      return { type: "back" };
+    }
+    if (allowType && act === "type" && typeof obj.text === "string") {
+      const marker =
+        typeof obj.marker === "number" && Number.isInteger(obj.marker)
+          ? obj.marker
+          : typeof obj.choice === "string"
+            ? Number((obj.choice.match(/(\d+)/) || [])[1])
+            : undefined;
+      if (marker !== undefined && (marker < 1 || marker > markerCount)) return null;
+      return { type: "type", text: obj.text, ...(marker !== undefined ? { marker } : {}) };
+    }
+    if (allowType && act === "press" && typeof obj.key === "string" && obj.key.trim()) {
+      return { type: "press", key: obj.key.trim() };
+    }
     if (typeof obj.choice === "string") {
+      if (allowBack && obj.choice === "nav_back") return { type: "back" };
       const m = obj.choice.match(/^btn_(\d+)$/i) ?? obj.choice.match(/^(\d+)$/);
       if (m) {
         const idx = Number(m[1]);
@@ -119,18 +143,37 @@ function parseMarkerAction(content: string, markerCount: number, allowDone: bool
   return null;
 }
 
-function parseRulerAction(content: string, allowHover: boolean, allowDone: boolean): StepAction | null {
+function parseRulerAction(
+  content: string,
+  allowHover: boolean,
+  allowType: boolean,
+  allowBack: boolean,
+  allowDone: boolean
+): StepAction | null {
   const obj = parseJsonObject(content);
   if (!obj) return null;
   const act = typeof obj.action === "string" ? obj.action.toLowerCase() : "";
   if (act === "done" && allowDone) {
     return { type: "done", reason: typeof obj.reason === "string" ? obj.reason : undefined };
   }
+  if (act === "back" && allowBack) {
+    return { type: "back" };
+  }
   if (act === "click" && typeof obj.x === "number" && typeof obj.y === "number") {
     return { type: "click", x: Math.round(obj.x), y: Math.round(obj.y) };
   }
   if (act === "hover" && allowHover && typeof obj.x === "number" && typeof obj.y === "number") {
     return { type: "hover", x: Math.round(obj.x), y: Math.round(obj.y) };
+  }
+  if (act === "type" && allowType && typeof obj.text === "string") {
+    const coords =
+      typeof obj.x === "number" && typeof obj.y === "number"
+        ? { x: Math.round(obj.x), y: Math.round(obj.y) }
+        : {};
+    return { type: "type", text: obj.text, ...coords };
+  }
+  if (act === "press" && allowType && typeof obj.key === "string" && obj.key.trim()) {
+    return { type: "press", key: obj.key.trim() };
   }
   if (act === "scroll") {
     const dy = typeof obj.dy === "number" ? Math.round(obj.dy) : 350;
@@ -174,7 +217,8 @@ export function createModelClient(config: ModelConfig): ModelClient {
           );
         }
         const markerCount = input.shot.markerCount ?? 0;
-        if (markerCount < 1) {
+        const canBack = Boolean(input.allowBack && input.history.length > 0);
+        if (markerCount < 1 && !canBack) {
           throw new Error("No clickable markers found in screenshot.");
         }
         const activeSet = new Set(input.activeMarkerIndices ?? []);
@@ -188,6 +232,9 @@ export function createModelClient(config: ModelConfig): ModelClient {
             criteria[`btn_${i}`] = `Red numbered sticker ${i} in the screenshot`;
           }
         }
+        if (canBack) {
+          criteria.nav_back = "Go back to the previous screen";
+        }
 
         const payload: Record<string, unknown> = {
           state: `${personaPrefix}Goal: "${input.goal}". Red numbered stickers mark clickable controls. ${histText}`,
@@ -195,7 +242,7 @@ export function createModelClient(config: ModelConfig): ModelClient {
           questions: {
             next_action: {
               type: "choice",
-              instructions: "Pick the single best numbered sticker to click next.",
+              instructions: "Pick the single best option next.",
               criteria,
             },
           },
@@ -221,6 +268,18 @@ export function createModelClient(config: ModelConfig): ModelClient {
         if (!ans || typeof ans.choice !== "string") {
           throw new Error(`Invalid systemone response: missing answers.next_action.choice`);
         }
+        const confidence =
+          typeof ans.confidence === "number" && Number.isFinite(ans.confidence)
+            ? Number(ans.confidence.toFixed(4))
+            : null;
+        if (input.allowBack && ans.choice === "nav_back") {
+          return {
+            action: { type: "back" },
+            confidence,
+            probabilities: extractProbabilities(ans),
+            ms: typeof parsed.ms === "number" ? parsed.ms : ms,
+          };
+        }
         const match = ans.choice.match(/^btn_(\d+)$/i) ?? ans.choice.match(/^(\d+)$/);
         if (!match) {
           throw new Error(`Invalid systemone choice "${ans.choice}" (expected btn_N).`);
@@ -229,10 +288,6 @@ export function createModelClient(config: ModelConfig): ModelClient {
         if (marker < 1 || marker > markerCount) {
           throw new Error(`Model picked out-of-range marker ${marker} (available: 1..${markerCount}).`);
         }
-        const confidence =
-          typeof ans.confidence === "number" && Number.isFinite(ans.confidence)
-            ? Number(ans.confidence.toFixed(4))
-            : null;
         return {
           action: { type: "click_marker", marker },
           confidence,
@@ -242,20 +297,38 @@ export function createModelClient(config: ModelConfig): ModelClient {
       }
 
       // OpenAI-compatible vision chat completions
+      const allowType = Boolean(input.allowType);
+      const allowBack = Boolean(input.allowBack);
       let prompt: string;
       if (input.shot.mode === "markers") {
         const markerCount = input.shot.markerCount ?? 0;
-        if (markerCount < 1) {
+        const canBack = Boolean(allowBack && input.history.length > 0);
+        if (markerCount < 1 && !canBack && !input.allowDone) {
           throw new Error("No clickable markers found in screenshot.");
         }
-        const doneHint = input.allowDone ? ' or {"action":"done","reason":"..."}' : "";
+        const actions: string[] = markerCount > 0 ? ['{"choice":"btn_N"}'] : [];
+        if (allowType && markerCount > 0) {
+          actions.push('{"action":"type","marker":N,"text":"..."}');
+          actions.push('{"action":"press","key":"Enter"}');
+        }
+        if (allowBack) actions.push('{"action":"back"}');
+        if (input.allowDone) actions.push('{"action":"done","reason":"..."}');
+        const markerDesc =
+          markerCount > 0
+            ? `red numbered stickers (1 to ${markerCount}) on interactive controls`
+            : "no interactive controls with numbered stickers (dead end)";
         prompt =
-          `${personaPrefix}You are looking at a screenshot with red numbered stickers (1 to ${markerCount}) on clickable controls. ` +
+          `${personaPrefix}You are looking at a screenshot with ${markerDesc}. ` +
           `Goal: "${input.goal}". ${histText} ` +
-          `Respond with ONLY valid JSON: {"choice":"btn_N"}${doneHint}`;
+          `Respond with ONLY valid JSON using one of: ${actions.join(" | ")}`;
       } else {
         const actions = ['{"action":"click","x":120,"y":240}'];
         if (input.allowHover) actions.push('{"action":"hover","x":120,"y":240}');
+        if (allowType) {
+          actions.push('{"action":"type","x":120,"y":240,"text":"..."}');
+          actions.push('{"action":"press","key":"Enter"}');
+        }
+        if (allowBack) actions.push('{"action":"back"}');
         actions.push('{"action":"scroll","dy":350}');
         if (input.allowDone) actions.push('{"action":"done","reason":"..."}');
         prompt =
@@ -298,8 +371,8 @@ export function createModelClient(config: ModelConfig): ModelClient {
 
       const action =
         input.shot.mode === "markers"
-          ? parseMarkerAction(content, input.shot.markerCount ?? 0, input.allowDone)
-          : parseRulerAction(content, input.allowHover, input.allowDone);
+          ? parseMarkerAction(content, input.shot.markerCount ?? 0, allowType, allowBack, input.allowDone)
+          : parseRulerAction(content, input.allowHover, allowType, allowBack, input.allowDone);
 
       if (!action) {
         throw new Error(`Could not parse valid action from model output: ${content.slice(0, 160)}`);

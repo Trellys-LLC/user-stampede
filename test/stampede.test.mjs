@@ -8,9 +8,11 @@ import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
+  BlindBrowser,
   SCHEMA_VERSION,
   findChromiumExecutable,
   formatSummaryTable,
+  launchChromeCdp,
   loadConfig,
   readJournal,
   resolveScenario,
@@ -25,6 +27,7 @@ const SECRET_ARIA_BILLING = "SUPER_SECRET_ARIA_BILLING_LABEL_XYZ";
 const SECRET_ARIA_TEAM = "SUPER_SECRET_ARIA_TEAM_LABEL_ABC";
 const SECRET_TEXT_BILLING = "SECRET_VISIBLE_TEXT_INVOICES";
 const SECRET_TEXT_TEAM = "SECRET_VISIBLE_TEXT_TEAMMATES";
+const SECRET_PLACEHOLDER_EMAIL = "SECRET_PLACEHOLDER_EMAIL_FIELD";
 
 let appServer;
 let appUrl;
@@ -61,6 +64,31 @@ before(async () => {
       res.end("<html><body><h1>Team Page</h1><div id='team-ok'>Team roster</div></body></html>");
       return;
     }
+    if (u.pathname === "/signup") {
+      res.end(`<!doctype html>
+        <html>
+          <body style="margin:0;padding:24px;font-family:sans-serif;">
+            <h1>Create Account</h1>
+            <form action="/welcome" method="GET">
+              <input id="email" name="email" type="email" placeholder="${SECRET_PLACEHOLDER_EMAIL}"
+                     style="display:block;width:280px;padding:10px;margin-bottom:12px;" />
+              <button type="submit" style="padding:10px 18px;">Submit</button>
+            </form>
+          </body>
+        </html>`);
+      return;
+    }
+    if (u.pathname === "/welcome") {
+      const email = u.searchParams.get("email") || "";
+      res.end(`<!doctype html>
+        <html>
+          <body style="margin:0;padding:24px;font-family:sans-serif;">
+            <h1>Welcome!</h1>
+            <div id="welcome-ok">Signed up: ${email.replace(/[<>&"]/g, "")}</div>
+          </body>
+        </html>`);
+      return;
+    }
     const nav = u.searchParams.get("nav") || "icons";
     const billingContent = nav === "labeled" ? SECRET_TEXT_BILLING : "&#128179;";
     const teamContent = nav === "labeled" ? SECRET_TEXT_TEAM : "&#128101;";
@@ -75,7 +103,8 @@ before(async () => {
           </aside>
           <main style="padding:24px;">
             <h1>Home (${nav})</h1>
-            <div id="dev-toolbar" style="padding:8px;background:#fee2e2;">DEV BAR</div>
+            <a id="cta-signup" href="/signup" style="display:inline-block;padding:10px 16px;background:#111827;color:#fff;text-decoration:none;border-radius:6px;">Start Free</a>
+            <div id="dev-toolbar" style="padding:8px;background:#fee2e2;margin-top:12px;">DEV BAR</div>
           </main>
         </body>
       </html>`);
@@ -111,6 +140,28 @@ before(async () => {
 
     // OpenAI-compatible vision chat
     const promptText = body.messages?.[0]?.content?.[0]?.text || "";
+    if (promptText.includes("Sign up with test@example.com")) {
+      // Deterministic 5-step interactive UI flow (inspect ONLY the "Already tried:" history slice!):
+      // 1) wrong turn to billing (btn_1) -> 2) back -> 3) click Start Free (btn_3) -> 4) type email (btn_1) -> 5) press Enter
+      const histIdx = promptText.indexOf("Already tried:");
+      const hist = histIdx === -1 ? "" : promptText.slice(histIdx, promptText.indexOf(". Choose your next", histIdx));
+      if (!hist) {
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ choice: "btn_1" }) } }] }));
+      } else if (!hist.includes("back")) {
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ action: "back" }) } }] }));
+      } else if (!hist.includes("btn_3")) {
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ choice: "btn_3" }) } }] }));
+      } else if (!hist.includes("type(")) {
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ action: "type", marker: 1, text: "test@example.com" }) } }],
+          })
+        );
+      } else {
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ action: "press", key: "Enter" }) } }] }));
+      }
+      return;
+    }
     if (promptText.includes("pixel ruler")) {
       res.end(
         JSON.stringify({
@@ -162,7 +213,9 @@ describe("config validation", () => {
     };
     assert.equal(resolveScenario("first-click", cfg).maxSteps, 1);
     assert.equal(resolveScenario("icon-clarity", cfg).mode, "markers");
+    assert.equal(resolveScenario("menu-tree", cfg).allowBack, true);
     assert.equal(resolveScenario("full-walk", cfg).allowHover, true);
+    assert.equal(resolveScenario("flow", cfg).allowType, true);
     assert.throws(() => resolveScenario("ab-compare", cfg), /--variants/);
     assert.throws(() => resolveScenario("monte-carlo", cfg), /--runs/);
   });
@@ -204,6 +257,11 @@ describe("batch runner & zero DOM leakage", () => {
     assert.equal(res.summary.variants.length, 2);
     assert.ok(res.summary.abDelta);
     assert.ok(formatSummaryTable(res.summary).includes("A/B delta"));
+
+    assert.ok(fs.existsSync(res.reportPath), "expected report.html to be generated");
+    const reportHtml = fs.readFileSync(res.reportPath, "utf8");
+    assert.ok(reportHtml.includes("A/B Δ"));
+    assert.ok(reportHtml.includes("./screenshots/"));
 
     // Verify journal schema and evidence screenshots
     const entries = readJournal(res.journalPath);
@@ -294,12 +352,105 @@ describe("batch runner & zero DOM leakage", () => {
     assert.equal(report.hasPage, false);
     assert.equal(report.hasContext, false);
     assert.equal(report.hasMarkersArray, false);
-    assert.equal(report.markerCount, 2);
+    assert.equal(report.markerCount, 3);
+  });
+
+  it("distinguishes menu-tree from full UI flow (type, press Enter, back, checkpoints, report.html)", async () => {
+    receivedPayloads.length = 0;
+
+    // 1. menu-tree only marks sidebar <aside> controls (2 links, NOT main CTA)
+    const menuOut = path.join(tmpDir, "menu-tree-check.json");
+    const menuScenario = path.join(tmpDir, "menu-check.mjs");
+    fs.writeFileSync(
+      menuScenario,
+      `import fs from "node:fs";
+       export async function run(ctx) {
+         await ctx.browser.goto("/");
+         const shot = await ctx.browser.shot("markers");
+         fs.writeFileSync(${JSON.stringify(menuOut)}, JSON.stringify({ count: shot.markerCount }));
+       }`
+    );
+    await runStampede({
+      config: {
+        url: appUrl,
+        settleMs: 50,
+        markerSelector: "nav a, nav button, aside a, aside button",
+        tasks: [{ id: "t1", goal: "menu", match: { urlRegex: "/billing" } }],
+        model: { protocol: "systemone", baseUrl: modelUrl },
+      },
+      scenario: menuScenario,
+      noReport: true,
+      outDir: path.join(tmpDir, "menu-tree-run"),
+    });
+    assert.equal(JSON.parse(fs.readFileSync(menuOut, "utf8")).count, 2);
+
+    // 2. flow navigates wrong turn -> back -> click Start Free -> type email -> press Enter -> /welcome
+    receivedPayloads.length = 0;
+    const flowRes = await runStampede({
+      config: {
+        url: appUrl,
+        settleMs: 80,
+        tasks: [
+          {
+            id: "signup",
+            goal: "Sign up with test@example.com",
+            checkpoints: [
+              { id: "opened_signup", match: { urlRegex: "/signup" } },
+              { id: "reached_welcome", match: { selectorVisible: "#welcome-ok" } },
+            ],
+            match: { urlRegex: "/welcome\\?email=test%40example\\.com" },
+          },
+        ],
+        model: { protocol: "openai", baseUrl: modelUrl, model: "mock-flow" },
+      },
+      scenario: "flow",
+      outDir: path.join(tmpDir, "flow-run"),
+    });
+
+    assert.equal(flowRes.summary.passed, 1);
+    const cps = flowRes.summary.tasks[0].checkpoints;
+    assert.ok(cps?.some((c) => c.id === "opened_signup" && c.hit === 1));
+    assert.ok(cps?.some((c) => c.id === "reached_welcome" && c.hit === 1));
+    assert.ok(formatSummaryTable(flowRes.summary).includes("funnel: opened_signup 1/1 -> reached_welcome 1/1"));
+    assert.ok(flowRes.reportPath && fs.existsSync(flowRes.reportPath));
+    const flowHtml = fs.readFileSync(flowRes.reportPath, "utf8");
+    assert.ok(flowHtml.includes("Funnel Checkpoints"));
+    assert.ok(flowHtml.includes("opened_signup"));
+
+    // Verify ZERO placeholder / ARIA / URL leakage across every flow step payload
+    for (const p of receivedPayloads) {
+      const text = JSON.stringify(p.body.messages?.[0]?.content?.[0]?.text || "");
+      assert.ok(!text.includes(SECRET_PLACEHOLDER_EMAIL), "Leaked input placeholder!");
+      assert.ok(!text.includes(SECRET_ARIA_BILLING), "Leaked aria-label!");
+      assert.ok(!text.includes(appUrl), "Leaked URL!");
+      assert.ok(!text.includes("/signup"), "Leaked checkpoint path!");
+    }
+  });
+
+  it("supports external --cdp-url attach without killing external Chrome", async () => {
+    const ext = await launchChromeCdp({ headless: true });
+    try {
+      const attached = await BlindBrowser.launch({ cdpUrl: ext.wsUrl });
+      const sess = await attached.newSession({ viewport: { width: 390, height: 844 }, mobile: true });
+      await sess.goto(appUrl, 50);
+      const shot = await sess.captureMarkedShot(path.join(tmpDir, "attached-mobile.jpg"));
+      assert.equal(shot.viewport.width, 390);
+      assert.equal(shot.viewport.height, 844);
+      assert.ok(fs.existsSync(shot.screenshotPath));
+      await sess.close();
+      await attached.close();
+
+      // External browser must STILL be alive after attached.close()
+      const version = await ext.cdp.send("Browser.getVersion");
+      assert.ok(version.product);
+    } finally {
+      await ext.close();
+    }
   });
 });
 
 describe("CLI end-to-end", () => {
-  it("runs doctor, verify, and full browser daemon lifecycle cleanly", async () => {
+  it("runs doctor, verify, and full browser daemon lifecycle (including flow & mobile) cleanly", async () => {
     // 1. doctor
     const doc = await runCli(["doctor", "--model-url", modelUrl, "--protocol", "systemone", "--json"]);
     const docJson = JSON.parse(doc.stdout);
@@ -313,58 +464,91 @@ describe("CLI end-to-end", () => {
     assert.equal(verJson.samples.length, 2);
     assert.ok(fs.existsSync(verJson.samples[0].finalScreenshotPath));
 
-    // 3. browser daemon lifecycle (start -> shot markers -> click marker -> shot ruler -> hover -> save-state -> list -> stop)
+    // 3. browser daemon lifecycle (wrapped in try/finally so no daemon leaks even on assertion failure)
     const sid = "smoke1";
-    const start = JSON.parse(
-      (await runCli(["browser", "start", "--session", sid, "--url", appUrl, "--mode", "markers"])).stdout
-    );
-    assert.equal(start.v, 1);
-    assert.equal(start.ok, true);
-    assert.equal("url" in start, false);
-    assert.equal(start.markerCount, 2);
-    assert.ok(fs.existsSync(start.screenshot));
-
-    const clicked = JSON.parse(
-      (await runCli(["browser", "click", "--session", sid, "--marker", "1"])).stdout
-    );
-    assert.equal(clicked.navigated, true);
-    assert.equal("url" in clicked, false);
-    assert.ok(fs.existsSync(clicked.screenshot));
-
-    const ruled = JSON.parse((await runCli(["browser", "shot", "--session", sid, "--ruler"])).stdout);
-    assert.equal(ruled.mode, "ruler");
-    assert.ok(fs.existsSync(ruled.screenshot));
-
-    const hovered = JSON.parse((await runCli(["browser", "hover", "--session", sid, "50", "50"])).stdout);
-    assert.equal(hovered.ok, true);
-
-    const statePath = path.join(tmpDir, "saved-state.json");
-    const saved = JSON.parse(
-      (await runCli(["browser", "save-state", "--session", sid, statePath])).stdout
-    );
-    assert.equal(saved.ok, true);
-    assert.ok(fs.existsSync(statePath));
-    const stateJson = JSON.parse(fs.readFileSync(statePath, "utf8"));
-    assert.ok(Array.isArray(stateJson.cookies));
-    assert.ok(Array.isArray(stateJson.origins));
-
-    const listed = JSON.parse((await runCli(["browser", "list"])).stdout);
-    assert.ok(listed.sessions.some((s) => s.sessionId === sid && s.alive === true));
-
-    const stopped = JSON.parse((await runCli(["browser", "stop", "--session", sid])).stdout);
-    assert.equal(stopped.stopped, true);
-
-    // Reload saved auth state into a fresh session to confirm round-trip works
     const sid2 = "smoke2";
-    const start2 = JSON.parse(
-      (await runCli(["browser", "start", "--session", sid2, "--url", appUrl, "--auth", statePath])).stdout
-    );
-    assert.equal(start2.ok, true);
-    await runCli(["browser", "stop", "--session", sid2]);
+    try {
+      const start = JSON.parse(
+        (
+          await runCli([
+            "browser",
+            "start",
+            "--session",
+            sid,
+            "--url",
+            appUrl,
+            "--mode",
+            "markers",
+            "--mobile",
+            "--marker-selector",
+            'a, button, input:not([type="hidden"])',
+          ])
+        ).stdout
+      );
+      assert.equal(start.v, 1);
+      assert.equal(start.ok, true);
+      assert.equal(start.viewport.width, 390);
+      assert.equal(start.viewport.height, 844);
+      assert.equal("url" in start, false);
+      assert.equal(start.markerCount, 3);
+      assert.ok(fs.existsSync(start.screenshot));
 
-    // Wait briefly and verify no active sessions remain
-    await new Promise((r) => setTimeout(r, 150));
-    const afterList = JSON.parse((await runCli(["browser", "list"])).stdout);
-    assert.equal(afterList.sessions.filter((s) => s.alive).length, 0);
+      // Click Start Free (marker 3) -> /signup
+      const clicked = JSON.parse(
+        (await runCli(["browser", "click", "--session", sid, "--marker", "3"])).stdout
+      );
+      assert.equal(clicked.navigated, true);
+      assert.equal("url" in clicked, false);
+      assert.ok(fs.existsSync(clicked.screenshot));
+
+      // Back -> home, then goto /signup via click again
+      const wentBack = JSON.parse((await runCli(["browser", "back", "--session", sid])).stdout);
+      assert.equal(wentBack.navigated, true);
+
+      await runCli(["browser", "click", "--session", sid, "--marker", "3"]);
+      // Type email into input (marker 1) and press Enter -> /welcome
+      const typed = JSON.parse(
+        (await runCli(["browser", "type", "--session", sid, "--marker", "1", "hi@example.com"])).stdout
+      );
+      assert.equal(typed.ok, true);
+      const pressed = JSON.parse((await runCli(["browser", "press", "--session", sid, "Enter"])).stdout);
+      assert.equal(pressed.navigated, true);
+
+      const ruled = JSON.parse((await runCli(["browser", "shot", "--session", sid, "--ruler"])).stdout);
+      assert.equal(ruled.mode, "ruler");
+      assert.ok(fs.existsSync(ruled.screenshot));
+
+      const hovered = JSON.parse((await runCli(["browser", "hover", "--session", sid, "50", "50"])).stdout);
+      assert.equal(hovered.ok, true);
+
+      const statePath = path.join(tmpDir, "saved-state.json");
+      const saved = JSON.parse(
+        (await runCli(["browser", "save-state", "--session", sid, statePath])).stdout
+      );
+      assert.equal(saved.ok, true);
+      assert.ok(fs.existsSync(statePath));
+      const stateJson = JSON.parse(fs.readFileSync(statePath, "utf8"));
+      assert.ok(Array.isArray(stateJson.cookies));
+      assert.ok(Array.isArray(stateJson.origins));
+
+      const listed = JSON.parse((await runCli(["browser", "list"])).stdout);
+      assert.ok(listed.sessions.some((s) => s.sessionId === sid && s.alive === true));
+
+      const stopped = JSON.parse((await runCli(["browser", "stop", "--session", sid])).stdout);
+      assert.equal(stopped.stopped, true);
+
+      // Reload saved auth state into a fresh session to confirm round-trip works
+      const start2 = JSON.parse(
+        (await runCli(["browser", "start", "--session", sid2, "--url", appUrl, "--auth", statePath])).stdout
+      );
+      assert.equal(start2.ok, true);
+      await runCli(["browser", "stop", "--session", sid2]);
+
+      await new Promise((r) => setTimeout(r, 150));
+      const afterList = JSON.parse((await runCli(["browser", "list"])).stdout);
+      assert.equal(afterList.sessions.filter((s) => s.alive).length, 0);
+    } finally {
+      await runCli(["browser", "clean", "--all"]).catch(() => {});
+    }
   });
 });
