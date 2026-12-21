@@ -146,10 +146,10 @@ Reference results from a 10-task blind navigation benchmark comparing an icon-on
 
 | Model | Runs On | Icon-Only | Labeled | Time (10 tasks) | Cost | Notes |
 |---|---|---:|---:|---:|---|---|
-| Local `LiquidAI/d1-2B` (`lfm3_vl`) | Apple Silicon MPS | `2 / 10` | `6 / 10` | `10.5s` | `$0.00` | Brutal Day-1 stress tester; great for repeated local sweeps |
-| `clef-2` | Lunaroute (`systemone`) | `4 / 10` | `9 / 10` | `6.5s` | Pennies | Fast precision scorer + clean first-click probabilities |
-| `deepseek-4.1-flash` | Vision chat (`openai`) | — | `7 / 10` | `38.4s` | Low | Occasional JSON parse drops |
-| `pplx-decider-v1.3` | Decision (`systemone`) | — | `5 / 10` | `48.6s` | Low | Slower than `clef-2` |
+| Local `LiquidAI/d1-2B` (`lfm3_vl`) | Apple Silicon MPS | `2 / 10` | `6 / 10` | `12.5s` / `10.5s` | `$0.00` | Brutal Day-1 stress tester; great for repeated local sweeps |
+| `clef-2` | Lunaroute (`systemone`) | — | `9 / 10` | `6.5s` (labeled) | Pennies | Fast precision scorer + clean first-click probabilities |
+| `deepseek-4.1-flash` | Vision chat (`openai`) | — | `7 / 10` | `38.4s` (labeled) | Low | Occasional JSON parse drops |
+| `pplx-decider-v1.3` | Decision (`systemone`) | — | `5 / 10` | `48.6s` (labeled) | Low | Slower than `clef-2` |
 | Frontier Vision Agent | Ruler walkthrough | `10 / 10` (10 wrong turns) | `10 / 10` (3 wrong turns) | ~2–3 min | Low | Richest qualitative friction logs |
 
 ---
