@@ -25,6 +25,25 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function computeBadgePosition(
+  marker: { x: number; y: number; top: number; right: number; left?: number },
+  vw: number,
+  vh: number
+): { left: number; top: number } {
+  const estLeft = marker.left ?? Math.max(0, marker.x - Math.max(0, marker.right - marker.x));
+  if (marker.top >= 18) {
+    return {
+      left: Math.min(Math.max(marker.right - 8, 2), vw - 24),
+      top: Math.min(Math.max(marker.top - 16, 2), vh - 18),
+    };
+  }
+  const rightSide = marker.right + 4;
+  return {
+    left: rightSide <= vw - 24 ? rightSide : Math.max(estLeft - 24, 2),
+    top: Math.min(Math.max(marker.top, 2), vh - 18),
+  };
+}
+
 interface StorageStateCookie {
   name: string;
   value: string;
@@ -250,9 +269,8 @@ export class BlindBrowser {
     const b64 = rawPng.toString("base64");
     const badgesHtml = markers
       .map((it) => {
-        const left = Math.min(Math.max(it.right - 10, 2), viewport.width - 22);
-        const top = Math.min(Math.max(it.top - 4, 2), viewport.height - 18);
-        return `<div style="position:absolute;left:${left}px;top:${top}px;z-index:10;background:#dc2626;color:#fff;font:700 12px/16px ui-monospace,monospace;padding:0 4px;border-radius:4px;box-shadow:0 1px 2px rgba(0,0,0,0.35);pointer-events:none;">${it.index}</div>`;
+        const pos = computeBadgePosition(it, viewport.width, viewport.height);
+        return `<div style="position:absolute;left:${pos.left}px;top:${pos.top}px;z-index:10;background:#dc2626;color:#fff;font:700 12px/16px ui-monospace,monospace;padding:0 4px;border-radius:4px;border:1px solid rgba(255,255,255,0.85);box-shadow:0 1px 2px rgba(0,0,0,0.35);pointer-events:none;">${it.index}</div>`;
       })
       .join("");
 
@@ -499,10 +517,21 @@ export class BlindSession {
               const badge = document.createElement("div");
               badge.className = badgeClass;
               badge.textContent = String(it.index);
+              const estLeft = Math.max(0, it.x - Math.max(0, it.right - it.x));
+              const bLeft =
+                it.top >= 18
+                  ? Math.min(Math.max(it.right - 8, 2), vw - 24)
+                  : it.right + 4 <= vw - 24
+                    ? it.right + 4
+                    : Math.max(estLeft - 24, 2);
+              const bTop =
+                it.top >= 18
+                  ? Math.min(Math.max(it.top - 16, 2), vh - 18)
+                  : Math.min(Math.max(it.top, 2), vh - 18);
               Object.assign(badge.style, {
                 position: "fixed",
-                left: Math.min(Math.max(it.right - 10, 2), vw - 22) + "px",
-                top: Math.min(Math.max(it.top - 4, 2), vh - 18) + "px",
+                left: bLeft + "px",
+                top: bTop + "px",
                 zIndex: "2147483647",
                 background: "#dc2626",
                 color: "#ffffff",
@@ -512,6 +541,7 @@ export class BlindSession {
                 lineHeight: "16px",
                 padding: "0 4px",
                 borderRadius: "4px",
+                border: "1px solid rgba(255,255,255,0.85)",
                 boxShadow: "0 1px 2px rgba(0,0,0,0.35)",
                 pointerEvents: "none",
               });
