@@ -185,6 +185,12 @@ console.log(result.summary);
 
 ---
 
+## Using with AI Coding Agents
+
+Drop [SKILL.md](./SKILL.md) into your repo's `.claude/skills/user-stampede/` (or `.agents/skills/user-stampede/`) — or reference it from your `CLAUDE.md` / `AGENTS.md` / workflow runner — so agents run blind usability checks automatically after UI changes instead of cheating with DOM/ARIA reads.
+
+---
+
 ## License
 
 MIT
