@@ -108,6 +108,12 @@ npx user-stampede run examples/stampede-flow.yaml --scenario flow --model-url ht
 npx user-stampede run examples/stampede-flow.yaml --scenario flow --mobile
 npx user-stampede run stampede.yaml --scenario first-click --cdp-url http://127.0.0.1:9222
 
+# Simulate eyesight acuity & color blindness (stickers and ruler stay crisp on top!)
+# Profiles: 20/20, age-40, age-50, age-60, age-70, blurred, protanopia, deuteranopia, tritanopia, achromatopsia
+npx user-stampede run stampede.yaml --scenario first-click --vision 20/20,age-40,age-50,age-60
+npx user-stampede browser start --url http://localhost:3000 --vision age-60
+npx user-stampede browser shot --vision protanopia
+
 # A/B compare two UI variants (isolated incognito context per trial)
 npx user-stampede run stampede.yaml --scenario first-click --variants icons,labeled
 

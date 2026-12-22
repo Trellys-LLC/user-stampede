@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { BlindBrowser, type BlindSession } from "./browser.js";
 import { DEFAULT_MARKER_SELECTOR, DEFAULT_SETTLE_MS } from "./config.js";
 import { SCHEMA_VERSION, type BlindMode, type JudgeShot } from "./types.js";
+import { resolveVisionProfile } from "./vision.js";
 
 export interface SessionRecord {
   v: typeof SCHEMA_VERSION;
@@ -27,6 +28,7 @@ export interface StartDaemonOptions {
   sessionId?: string;
   authPath?: string;
   mode?: BlindMode;
+  vision?: string;
   width?: number;
   height?: number;
   mobile?: boolean;
@@ -166,6 +168,7 @@ export async function startSessionDaemon(opts: StartDaemonOptions): Promise<Reco
     url: opts.url,
     authPath: opts.authPath ? path.resolve(opts.authPath) : undefined,
     mode: opts.mode ?? "ruler",
+    vision: resolveVisionProfile(opts.vision).id,
     width: opts.width ?? 1280,
     height: opts.height ?? 800,
     mobile: Boolean(opts.mobile),
@@ -247,6 +250,7 @@ export async function runDaemonProcess(configJson: string): Promise<void> {
     url: string;
     authPath?: string;
     mode: BlindMode;
+    vision?: string;
     width: number;
     height: number;
     mobile?: boolean;
@@ -268,6 +272,7 @@ export async function runDaemonProcess(configJson: string): Promise<void> {
   const session: BlindSession = await browser.newSession({
     viewport: { width: cfg.width, height: cfg.height, mobile: Boolean(cfg.mobile) },
     mobile: Boolean(cfg.mobile),
+    vision: cfg.vision,
     storageState: cfg.authPath,
     hideSelectors: cfg.hideSelectors,
     markerSelector: cfg.markerSelector,
@@ -278,15 +283,17 @@ export async function runDaemonProcess(configJson: string): Promise<void> {
 
   let step = 0;
   let currentMode: BlindMode = cfg.mode;
+  let currentVision: string = resolveVisionProfile(cfg.vision).id;
   let lastJudgeShot: JudgeShot | null = null;
   let lastActivityAt = Date.now();
   const sessionFile = getSessionFilePath(cfg.sessionId);
 
-  async function takeShot(mode: BlindMode): Promise<Record<string, unknown>> {
+  async function takeShot(mode: BlindMode, visionOverride?: string): Promise<Record<string, unknown>> {
     currentMode = mode;
+    if (visionOverride) currentVision = resolveVisionProfile(visionOverride).id;
     const ext = mode === "ruler" ? "png" : "jpg";
     const filePath = path.join(cfg.shotDir, `step_${String(step).padStart(3, "0")}.${ext}`);
-    const judge = await session.captureShot(filePath, mode, cfg.markerSelector);
+    const judge = await session.captureShot(filePath, mode, cfg.markerSelector, currentVision);
     lastJudgeShot = judge;
     const blind = session.toBlindShot(judge);
     return {
@@ -295,6 +302,7 @@ export async function runDaemonProcess(configJson: string): Promise<void> {
       session: cfg.sessionId,
       step,
       mode,
+      vision: currentVision,
       screenshot: blind.screenshotPath,
       viewport: blind.viewport,
       ...(blind.mode === "markers" ? { markerCount: blind.markerCount } : {}),
@@ -361,7 +369,8 @@ export async function runDaemonProcess(configJson: string): Promise<void> {
       if (cmd === "shot") {
         const mode: BlindMode =
           body.mode === "markers" || body.mode === "ruler" ? body.mode : currentMode;
-        reply(200, await takeShot(mode));
+        const vision = typeof body.vision === "string" ? body.vision : undefined;
+        reply(200, await takeShot(mode, vision));
         return;
       }
 

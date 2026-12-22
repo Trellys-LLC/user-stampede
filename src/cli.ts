@@ -23,9 +23,9 @@ const HELP_TEXT = `user-stampede v${VERSION} — Vision-only blind usability tes
 
 Usage:
   user-stampede browser start --url <url> [--session <id>] [--auth <file>] [--mode ruler|markers]
-                              [--width 1280] [--height 800] [--mobile] [--cdp-url <url>]
+                              [--vision <profile>] [--width 1280] [--height 800] [--mobile] [--cdp-url <url>]
                               [--hide <css>] [--marker-selector <css>] [--out <dir>] [--headed]
-  user-stampede browser shot [--session <id>] [--markers | --ruler]
+  user-stampede browser shot [--session <id>] [--markers | --ruler] [--vision <profile>]
   user-stampede browser click (<x> <y> | --marker <N>) [--session <id>]
   user-stampede browser hover <x> <y> [--session <id>]
   user-stampede browser type <text> [--marker <N> | --x <x> --y <y>] [--session <id>]
@@ -39,8 +39,9 @@ Usage:
   user-stampede browser clean [--all]
 
   user-stampede run <config> [--scenario icon-clarity|first-click|menu-tree|full-walk|flow|./custom.mjs]
-                             [--variants a,b] [--personas p1,p2] [--runs N] [--mobile] [--cdp-url <url>]
-                             [--model-url URL] [--model NAME] [--protocol systemone|openai] [--api-key-env ENV]
+                             [--variants a,b] [--personas p1,p2] [--vision 20/20,age-40,age-60] [--runs N]
+                             [--mobile] [--cdp-url <url>] [--model-url URL] [--model NAME]
+                             [--protocol systemone|openai] [--api-key-env ENV]
                              [--max-steps N] [--resume <runDir>] [--no-report] [--out <dir>] [--json]
 
   user-stampede doctor [--config <config>] [--model-url URL] [--model NAME] [--protocol systemone|openai] [--api-key-env ENV]
@@ -148,6 +149,7 @@ async function handleBrowser(args: string[]): Promise<void> {
         session: { type: "string", default: "default" },
         auth: { type: "string" },
         mode: { type: "string", default: "ruler" },
+        vision: { type: "string" },
         width: { type: "string" },
         height: { type: "string" },
         mobile: { type: "boolean", default: false },
@@ -171,6 +173,7 @@ async function handleBrowser(args: string[]): Promise<void> {
       sessionId: values.session,
       authPath: values.auth,
       mode: values.mode as BlindMode,
+      vision: values.vision,
       width,
       height,
       mobile: values.mobile,
@@ -191,11 +194,15 @@ async function handleBrowser(args: string[]): Promise<void> {
         session: { type: "string", default: "default" },
         markers: { type: "boolean", default: false },
         ruler: { type: "boolean", default: false },
+        vision: { type: "string" },
       },
       strict: true,
     });
     const mode = values.markers ? "markers" : values.ruler ? "ruler" : undefined;
-    printJson(await sendSessionCommand(values.session!, "shot", mode ? { mode } : {}));
+    const payload: Record<string, unknown> = {};
+    if (mode) payload.mode = mode;
+    if (values.vision) payload.vision = values.vision;
+    printJson(await sendSessionCommand(values.session!, "shot", payload));
     return;
   }
 
@@ -360,6 +367,7 @@ async function handleRun(args: string[]): Promise<void> {
       scenario: { type: "string" },
       variants: { type: "string" },
       personas: { type: "string" },
+      vision: { type: "string" },
       runs: { type: "string" },
       mobile: { type: "boolean", default: false },
       "cdp-url": { type: "string" },
@@ -387,6 +395,7 @@ async function handleRun(args: string[]): Promise<void> {
     scenario: values.scenario,
     variants: parseCsv(values.variants),
     personas: parseCsv(values.personas),
+    visions: parseCsv(values.vision),
     runs: values.runs ? Number(values.runs) : undefined,
     maxSteps: values["max-steps"] ? Number(values["max-steps"]) : undefined,
     mobile: values.mobile,

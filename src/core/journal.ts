@@ -19,6 +19,16 @@ export interface VariantSummary {
   errors: number;
 }
 
+export interface VisionSummary {
+  vision: string;
+  trials: number;
+  passed: number;
+  passRate: number;
+  avgClicks: number;
+  avgModelMs: number;
+  errors: number;
+}
+
 export interface FirstClickDistributionItem {
   choice: string;
   count: number;
@@ -53,6 +63,7 @@ export interface RunSummary {
   avgModelMs: number;
   errors: number;
   variants: VariantSummary[];
+  visions: VisionSummary[];
   tasks: TaskSummary[];
   abDelta?: { from: string; to: string; deltaPct: number };
 }
@@ -105,8 +116,15 @@ export function readJournal(journalPath: string): JournalEntry[] {
   return entries;
 }
 
-export function makeTrialKey(variant: string, persona: string, runIndex: number, taskId: string): string {
-  return `${variant}|${persona}|${runIndex}|${taskId}`;
+export function makeTrialKey(
+  variant: string,
+  persona: string,
+  runIndex: number,
+  taskId: string,
+  vision?: string
+): string {
+  const base = `${variant}|${persona}|${runIndex}|${taskId}`;
+  return vision && vision !== "20/20" ? `${base}|${vision}` : base;
 }
 
 export function completedTrialKeys(entries: JournalEntry[]): Set<string> {
@@ -148,13 +166,33 @@ export function summarizeJournal(entries: JournalEntry[]): RunSummary {
   const totalMs = finals.reduce((acc, f) => acc + f.totalModelMs, 0);
 
   const byVariant = new Map<string, Extract<JournalEntry, { event: "trial_end" }>[]>();
+  const byVision = new Map<string, Extract<JournalEntry, { event: "trial_end" }>[]>();
   const byTask = new Map<string, Extract<JournalEntry, { event: "trial_end" }>[]>();
   for (const f of finals) {
     if (!byVariant.has(f.variant)) byVariant.set(f.variant, []);
     byVariant.get(f.variant)!.push(f);
+    const vKey = f.vision || "20/20";
+    if (!byVision.has(vKey)) byVision.set(vKey, []);
+    byVision.get(vKey)!.push(f);
     if (!byTask.has(f.taskId)) byTask.set(f.taskId, []);
     byTask.get(f.taskId)!.push(f);
   }
+
+  const visions: VisionSummary[] = [...byVision.entries()].map(([vision, list]) => {
+    const vPassed = list.filter((x) => x.passed).length;
+    const vErrors = list.filter((x) => Boolean(x.error)).length;
+    const vClicks = list.reduce((a, x) => a + x.clicks, 0);
+    const vMs = list.reduce((a, x) => a + x.totalModelMs, 0);
+    return {
+      vision,
+      trials: list.length,
+      passed: vPassed,
+      passRate: pct(vPassed, list.length),
+      avgClicks: list.length ? Number((vClicks / list.length).toFixed(2)) : 0,
+      avgModelMs: list.length ? Math.round(vMs / list.length) : 0,
+      errors: vErrors,
+    };
+  });
 
   const variants: VariantSummary[] = [...byVariant.entries()].map(([variant, list]) => {
     const vPassed = list.filter((x) => x.passed).length;
@@ -250,6 +288,7 @@ export function summarizeJournal(entries: JournalEntry[]): RunSummary {
     avgModelMs: totalTrials ? Math.round(totalMs / totalTrials) : 0,
     errors,
     variants,
+    visions,
     tasks,
     abDelta,
   };
@@ -279,6 +318,17 @@ export function formatSummaryTable(summary: RunSummary): string {
     if (summary.abDelta) {
       const sign = summary.abDelta.deltaPct >= 0 ? "+" : "";
       lines.push(`A/B delta (${summary.abDelta.from} -> ${summary.abDelta.to}): ${sign}${summary.abDelta.deltaPct}%`);
+    }
+  }
+
+  if (summary.visions.length > 1 || (summary.visions.length === 1 && summary.visions[0].vision !== "20/20")) {
+    lines.push("");
+    lines.push("Vision         Pass        Rate     Avg Clicks   Avg ms   Errors");
+    lines.push("-------------  ----------  -------  -----------  -------  ------");
+    for (const v of summary.visions) {
+      lines.push(
+        `${pad(v.vision, 13)}  ${pad(`${v.passed}/${v.trials}`, 10)}  ${pad(`${v.passRate}%`, 7, true)}  ${pad(v.avgClicks, 11, true)}  ${pad(v.avgModelMs, 7, true)}  ${pad(v.errors, 6, true)}`
+      );
     }
   }
 

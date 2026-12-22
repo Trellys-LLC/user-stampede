@@ -1,6 +1,14 @@
 export { BlindBrowser, BlindSession, type BrowserLaunchOptions, type SessionOptions } from "./core/browser.js";
 export { connectChromeCdp, findChromiumExecutable, launchChromeCdp } from "./core/cdp.js";
 export {
+  VISION_ALIASES,
+  VISION_PROFILES,
+  buildVisionFilterMarkup,
+  resolveVisionProfile,
+  type VisionProfile,
+  type VisionProfileId,
+} from "./core/vision.js";
+export {
   BUILTIN_SCENARIOS,
   DEFAULT_MARKER_SELECTOR,
   DEFAULT_MAX_STEPS,
@@ -11,6 +19,7 @@ export {
   MOBILE_VIEWPORT,
   buildStartUrl,
   loadConfig,
+  normalizePersona,
   resolveScenario,
 } from "./core/config.js";
 export {
@@ -28,6 +37,7 @@ export {
   type TaskSummary,
   type VariantSummary,
   type VerifyTrialSample,
+  type VisionSummary,
 } from "./core/journal.js";
 export { createModelClient, doctorCheck } from "./core/model.js";
 export { generateHtmlReport } from "./core/report.js";
@@ -49,6 +59,7 @@ export {
   type ModelConfig,
   type ModelDecision,
   type ModelProtocol,
+  type PersonaDef,
   type ResolvedScenario,
   type ScenarioPreset,
   type StampedeConfig,

@@ -5,12 +5,14 @@ import type {
   BlindMode,
   ModelConfig,
   ModelProtocol,
+  PersonaDef,
   ResolvedScenario,
   ScenarioPreset,
   StampedeConfig,
   TaskDef,
   VariantDef,
 } from "./types.js";
+import { resolveVisionProfile } from "./vision.js";
 
 export const DEFAULT_MARKER_SELECTOR =
   'a, button, [role="button"], [role="link"], [role="tab"], input[type="submit"], summary';
@@ -57,6 +59,7 @@ const TOP_LEVEL_KEYS = new Set([
   "hideSelectors",
   "markerSelector",
   "mode",
+  "vision",
   "allowHover",
   "allowType",
   "allowBack",
@@ -75,8 +78,18 @@ const MODEL_KEYS = new Set(["protocol", "baseUrl", "model", "apiKeyEnv", "header
 const TASK_KEYS = new Set(["id", "goal", "startPath", "match", "checkpoints"]);
 const CHECKPOINT_KEYS = new Set(["id", "match"]);
 const MATCH_KEYS = new Set(["urlRegex", "selectorVisible"]);
-const VARIANT_KEYS = new Set(["url", "path", "query", "localStorage"]);
+const VARIANT_KEYS = new Set(["url", "path", "query", "localStorage", "vision"]);
+const PERSONA_KEYS = new Set(["prompt", "vision"]);
 const SCENARIO_KEYS = new Set(["mode", "maxSteps", "allowHover", "allowType", "allowBack", "markerSelector"]);
+
+export function normalizePersona(def: PersonaDef | undefined): { prompt?: string; vision?: string } {
+  if (!def) return {};
+  if (typeof def === "string") return { prompt: def };
+  return {
+    prompt: def.prompt,
+    ...(def.vision ? { vision: resolveVisionProfile(def.vision).id } : {}),
+  };
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -239,6 +252,10 @@ function validateVariant(name: string, raw: unknown): VariantDef {
       throw new Error(`${ctx}.localStorage must map keys to string values.`);
     }
   }
+  if (raw.vision !== undefined) {
+    if (typeof raw.vision !== "string") throw new Error(`${ctx}.vision must be a string.`);
+    resolveVisionProfile(raw.vision);
+  }
   return raw as VariantDef;
 }
 
@@ -346,6 +363,11 @@ export function loadConfig(filePath: string): StampedeConfig {
   }
 
   const mode = parsed.mode !== undefined ? assertBlindMode(parsed.mode, "config") : undefined;
+  let vision: string | undefined;
+  if (parsed.vision !== undefined) {
+    if (typeof parsed.vision !== "string") throw new Error("config.vision must be a string.");
+    vision = resolveVisionProfile(parsed.vision).id;
+  }
   const maxSteps = parsed.maxSteps !== undefined ? assertMaxSteps(parsed.maxSteps, "config") : undefined;
   if (parsed.allowHover !== undefined && typeof parsed.allowHover !== "boolean") {
     throw new Error("config.allowHover must be a boolean.");
@@ -369,12 +391,30 @@ export function loadConfig(filePath: string): StampedeConfig {
     }
   }
 
-  let personas: Record<string, string> | undefined;
+  let personas: Record<string, PersonaDef> | undefined;
   if (parsed.personas !== undefined) {
-    if (!isPlainObject(parsed.personas) || Object.values(parsed.personas).some((v) => typeof v !== "string")) {
-      throw new Error("config.personas must be an object mapping persona names to plain-English strings.");
+    if (!isPlainObject(parsed.personas)) {
+      throw new Error("config.personas must be an object mapping persona names to strings or { prompt, vision } objects.");
     }
-    personas = parsed.personas as Record<string, string>;
+    personas = {};
+    for (const [k, v] of Object.entries(parsed.personas)) {
+      if (typeof v === "string") {
+        personas[k] = v;
+      } else if (isPlainObject(v)) {
+        rejectUnknownKeys(v, PERSONA_KEYS, `personas.${k}`);
+        if (typeof v.prompt !== "string" || v.prompt.trim() === "") {
+          throw new Error(`personas.${k}.prompt is required and must be a non-empty string.`);
+        }
+        let pVision: string | undefined;
+        if (v.vision !== undefined) {
+          if (typeof v.vision !== "string") throw new Error(`personas.${k}.vision must be a string.`);
+          pVision = resolveVisionProfile(v.vision).id;
+        }
+        personas[k] = { prompt: v.prompt, ...(pVision ? { vision: pVision } : {}) };
+      } else {
+        throw new Error(`personas.${k} must be a string or an object with { prompt, vision }.`);
+      }
+    }
   }
 
   let scenarios: Record<string, ScenarioPreset> | undefined;
@@ -406,6 +446,7 @@ export function loadConfig(filePath: string): StampedeConfig {
     hideSelectors: parsed.hideSelectors as string[] | undefined,
     markerSelector: parsed.markerSelector as string | undefined,
     mode,
+    vision,
     allowHover: parsed.allowHover as boolean | undefined,
     allowType: parsed.allowType as boolean | undefined,
     allowBack: parsed.allowBack as boolean | undefined,

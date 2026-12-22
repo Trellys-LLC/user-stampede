@@ -16,6 +16,7 @@ import {
   loadConfig,
   readJournal,
   resolveScenario,
+  resolveVisionProfile,
   runStampede,
 } from "../dist/index.js";
 
@@ -218,6 +219,30 @@ describe("config validation", () => {
     assert.equal(resolveScenario("flow", cfg).allowType, true);
     assert.throws(() => resolveScenario("ab-compare", cfg), /--variants/);
     assert.throws(() => resolveScenario("monte-carlo", cfg), /--runs/);
+  });
+
+  it("validates vision profiles, aliases, and persona vision objects", () => {
+    assert.equal(resolveVisionProfile().id, "20/20");
+    assert.equal(resolveVisionProfile("20/30").id, "age-40");
+    assert.equal(resolveVisionProfile("low-vision").id, "age-70");
+    assert.equal(resolveVisionProfile("Protanopia").id, "protanopia");
+    assert.throws(() => resolveVisionProfile("eagle-eyes"), /Unknown vision profile/);
+
+    const okPath = path.join(tmpDir, "vision-persona.yaml");
+    fs.writeFileSync(
+      okPath,
+      `url: http://localhost:3000\nvision: age-40\npersonas:\n  senior:\n    prompt: "Older reader"\n    vision: 20/60\ntasks:\n  - id: t1\n    goal: "Test"\n    match:\n      urlRegex: "/ok"\n`
+    );
+    const loaded = loadConfig(okPath);
+    assert.equal(loaded.vision, "age-40");
+    assert.deepEqual(loaded.personas.senior, { prompt: "Older reader", vision: "age-60" });
+
+    const badPersonaPath = path.join(tmpDir, "bad-persona.yaml");
+    fs.writeFileSync(
+      badPersonaPath,
+      `url: http://localhost:3000\npersonas:\n  senior:\n    prompt: "Older reader"\n    typoKey: true\ntasks:\n  - id: t1\n    goal: "Test"\n    match:\n      urlRegex: "/ok"\n`
+    );
+    assert.throws(() => loadConfig(badPersonaPath), /typoKey/);
   });
 });
 
@@ -447,6 +472,81 @@ describe("batch runner & zero DOM leakage", () => {
       await ext.close();
     }
   });
+
+  it("renders distinct pixels for age-60, protanopia, and achromatopsia while preserving markerCount", async () => {
+    const b = await BlindBrowser.launch();
+    try {
+      const s = await b.newSession({ viewport: { width: 800, height: 600 } });
+      await s.goto(appUrl, 50);
+
+      const m20 = await s.captureMarkedShot(path.join(tmpDir, "m-20.jpg"), undefined, "20/20");
+      const m60 = await s.captureMarkedShot(path.join(tmpDir, "m-60.jpg"), undefined, "age-60");
+      const mAch = await s.captureMarkedShot(path.join(tmpDir, "m-ach.jpg"), undefined, "achromatopsia");
+      const mPro = await s.captureMarkedShot(path.join(tmpDir, "m-pro.jpg"), undefined, "protanopia");
+
+      assert.equal(m20.markerCount, m60.markerCount);
+      assert.equal(m20.markerCount, mAch.markerCount);
+      assert.equal(m20.markerCount, mPro.markerCount);
+      assert.equal(m60.vision, "age-60");
+      assert.equal(mPro.vision, "protanopia");
+
+      const b20 = fs.readFileSync(m20.screenshotPath);
+      const b60 = fs.readFileSync(m60.screenshotPath);
+      const bAch = fs.readFileSync(mAch.screenshotPath);
+      const bPro = fs.readFileSync(mPro.screenshotPath);
+      assert.equal(b20.equals(b60), false, "age-60 marked shot should differ from 20/20");
+      assert.equal(b20.equals(bAch), false, "achromatopsia marked shot should differ from 20/20");
+      assert.equal(b20.equals(bPro), false, "protanopia marked shot should differ from 20/20");
+      assert.equal(b60.equals(bAch), false, "age-60 and achromatopsia shots should differ");
+
+      const r20 = await s.captureRuledShot(path.join(tmpDir, "r-20.png"), "20/20");
+      const r60 = await s.captureRuledShot(path.join(tmpDir, "r-60.png"), "age-60");
+      assert.equal(
+        fs.readFileSync(r20.screenshotPath).equals(fs.readFileSync(r60.screenshotPath)),
+        false,
+        "age-60 ruled shot should differ from 20/20"
+      );
+      await s.close();
+    } finally {
+      await b.close();
+    }
+  });
+
+  it("sweeps --vision profiles in batch mode and reports Vision table + HTML section", async () => {
+    receivedPayloads.length = 0;
+    const res = await runStampede({
+      config: {
+        url: appUrl,
+        viewport: { width: 800, height: 600 },
+        settleMs: 50,
+        tasks: [{ id: "billing", goal: "Find invoices", match: { urlRegex: "/billing" } }],
+        model: { protocol: "systemone", baseUrl: modelUrl },
+      },
+      scenario: "first-click",
+      visions: ["20/20", "age-50", "age-60"],
+      outDir: path.join(tmpDir, "vision-sweep"),
+    });
+
+    assert.equal(res.summary.totalTrials, 3);
+    assert.equal(res.summary.passed, 3);
+    assert.equal(res.summary.visions.length, 3);
+    assert.deepEqual(
+      res.summary.visions.map((v) => v.vision),
+      ["20/20", "age-50", "age-60"]
+    );
+    assert.ok(formatSummaryTable(res.summary).includes("Vision"));
+    const html = fs.readFileSync(res.reportPath, "utf8");
+    assert.ok(html.includes("Vision Profiles"));
+    assert.ok(html.includes("age-60"));
+
+    // Confirm zero DOM/ARIA leakage across vision sweep
+    for (const p of receivedPayloads) {
+      const cloned = { ...p.body, images: [] };
+      const serialized = JSON.stringify(cloned);
+      assert.ok(!serialized.includes(SECRET_ARIA_BILLING), "Leaked billing aria-label in vision sweep!");
+      assert.ok(!serialized.includes(appUrl), "Leaked URL in vision sweep!");
+    }
+  });
 });
 
 describe("CLI end-to-end", () => {
@@ -517,6 +617,18 @@ describe("CLI end-to-end", () => {
       const ruled = JSON.parse((await runCli(["browser", "shot", "--session", sid, "--ruler"])).stdout);
       assert.equal(ruled.mode, "ruler");
       assert.ok(fs.existsSync(ruled.screenshot));
+
+      const aged = JSON.parse(
+        (await runCli(["browser", "shot", "--session", sid, "--markers", "--vision", "age-60"])).stdout
+      );
+      assert.equal(aged.vision, "age-60");
+      assert.ok(fs.existsSync(aged.screenshot));
+
+      const pro = JSON.parse(
+        (await runCli(["browser", "shot", "--session", sid, "--vision", "protanopia"])).stdout
+      );
+      assert.equal(pro.vision, "protanopia");
+      assert.ok(fs.existsSync(pro.screenshot));
 
       const hovered = JSON.parse((await runCli(["browser", "hover", "--session", sid, "50", "50"])).stdout);
       assert.equal(hovered.ok, true);

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { CdpConnection, launchChromeCdp, type ChromeCdpHandle } from "./cdp.js";
 import { DEFAULT_MARKER_SELECTOR, DEFAULT_SETTLE_MS } from "./config.js";
+import { buildVisionFilterMarkup, resolveVisionProfile, type VisionProfile } from "./vision.js";
 import type {
   BlindMarker,
   BlindMode,
@@ -76,6 +77,7 @@ export interface BrowserLaunchOptions {
 export interface SessionOptions {
   viewport?: ViewportConfig;
   mobile?: boolean;
+  vision?: string;
   colorScheme?: "light" | "dark";
   storageState?: string;
   hideSelectors?: string[];
@@ -204,14 +206,12 @@ export class BlindBrowser {
       viewport,
       opts.hideSelectors ?? [],
       opts.markerSelector ?? DEFAULT_MARKER_SELECTOR,
-      opts.settleMs ?? DEFAULT_SETTLE_MS
+      opts.settleMs ?? DEFAULT_SETTLE_MS,
+      resolveVisionProfile(opts.vision)
     );
   }
 
-  async compositeRuler(rawPng: Buffer, viewport: ViewportConfig): Promise<Buffer> {
-    const totalW = viewport.width + RULER_MARGIN;
-    const totalH = viewport.height + RULER_MARGIN;
-
+  private async ensureCompositor(width: number, height: number): Promise<{ sessionId: string; frameId: string }> {
     if (!this.rulerSessionId || !this.rulerTargetId || !this.rulerFrameId) {
       const { targetId } = await this.cdp.send<{ targetId: string }>("Target.createTarget", {
         url: "about:blank",
@@ -233,9 +233,56 @@ export class BlindBrowser {
 
     await this.cdp.send(
       "Emulation.setDeviceMetricsOverride",
-      { width: totalW, height: totalH, deviceScaleFactor: 1, mobile: false },
+      { width, height, deviceScaleFactor: 1, mobile: false },
       this.rulerSessionId
     );
+    return { sessionId: this.rulerSessionId, frameId: this.rulerFrameId };
+  }
+
+  async compositeMarkedShot(
+    rawPng: Buffer,
+    viewport: ViewportConfig,
+    markers: BlindMarker[],
+    vision: VisionProfile
+  ): Promise<Buffer> {
+    const { sessionId, frameId } = await this.ensureCompositor(viewport.width, viewport.height);
+    const { svgDefs, imgFilterCss } = buildVisionFilterMarkup(vision);
+    const b64 = rawPng.toString("base64");
+    const badgesHtml = markers
+      .map((it) => {
+        const left = Math.min(Math.max(it.right - 10, 2), viewport.width - 22);
+        const top = Math.min(Math.max(it.top - 4, 2), viewport.height - 18);
+        return `<div style="position:absolute;left:${left}px;top:${top}px;z-index:10;background:#dc2626;color:#fff;font:700 12px/16px ui-monospace,monospace;padding:0 4px;border-radius:4px;box-shadow:0 1px 2px rgba(0,0,0,0.35);pointer-events:none;">${it.index}</div>`;
+      })
+      .join("");
+
+    const filterStyle = imgFilterCss ? `filter:${imgFilterCss};` : "";
+    const html = `<!doctype html><html><body style="margin:0;position:relative;width:${viewport.width}px;height:${viewport.height}px;overflow:hidden;background:#fff;">
+      ${svgDefs}
+      <img id="__shot" src="data:image/png;base64,${b64}" style="position:absolute;left:0;top:0;width:${viewport.width}px;height:${viewport.height}px;display:block;${filterStyle}"/>
+      ${badgesHtml}
+    </body></html>`;
+
+    const loaded = this.cdp.waitForEvent("Page.loadEventFired", sessionId, 3000);
+    await this.cdp.send("Page.setDocumentContent", { frameId, html }, sessionId);
+    await loaded;
+    const { data } = await this.cdp.send<{ data: string }>(
+      "Page.captureScreenshot",
+      { format: "jpeg", quality: 72 },
+      sessionId
+    );
+    return Buffer.from(data, "base64");
+  }
+
+  async compositeRuler(
+    rawPng: Buffer,
+    viewport: ViewportConfig,
+    vision: VisionProfile = resolveVisionProfile("20/20")
+  ): Promise<Buffer> {
+    const totalW = viewport.width + RULER_MARGIN;
+    const totalH = viewport.height + RULER_MARGIN;
+    const { sessionId, frameId } = await this.ensureCompositor(totalW, totalH);
+    const { svgDefs, imgFilterCss } = buildVisionFilterMarkup(vision);
 
     const xTicks: string[] = [];
     for (let x = 0; x <= viewport.width; x += 100) {
@@ -253,20 +300,22 @@ export class BlindBrowser {
     }
 
     const b64 = rawPng.toString("base64");
+    const filterStyle = imgFilterCss ? `filter:${imgFilterCss};` : "";
     const html = `<!doctype html><html><body style="margin:0;background:#f3f4f6;position:relative;width:${totalW}px;height:${totalH}px;overflow:hidden;">
+      ${svgDefs}
       <svg width="${totalW}" height="${totalH}" style="position:absolute;inset:0;pointer-events:none;">
         ${xTicks.join("")}${yTicks.join("")}
       </svg>
-      <img id="__shot" src="data:image/png;base64,${b64}" style="position:absolute;left:${RULER_MARGIN}px;top:${RULER_MARGIN}px;width:${viewport.width}px;height:${viewport.height}px;display:block;box-sizing:border-box;border:1px solid #9ca3af;"/>
+      <img id="__shot" src="data:image/png;base64,${b64}" style="position:absolute;left:${RULER_MARGIN}px;top:${RULER_MARGIN}px;width:${viewport.width}px;height:${viewport.height}px;display:block;box-sizing:border-box;border:1px solid #9ca3af;${filterStyle}"/>
     </body></html>`;
 
-    const loaded = this.cdp.waitForEvent("Page.loadEventFired", this.rulerSessionId, 3000);
-    await this.cdp.send("Page.setDocumentContent", { frameId: this.rulerFrameId, html }, this.rulerSessionId);
+    const loaded = this.cdp.waitForEvent("Page.loadEventFired", sessionId, 3000);
+    await this.cdp.send("Page.setDocumentContent", { frameId, html }, sessionId);
     await loaded;
     const { data } = await this.cdp.send<{ data: string }>(
       "Page.captureScreenshot",
       { format: "png" },
-      this.rulerSessionId
+      sessionId
     );
     return Buffer.from(data, "base64");
   }
@@ -291,6 +340,7 @@ export class BlindSession {
   private readonly hideSelectors: string[];
   private readonly markerSelector: string;
   private readonly settleMs: number;
+  private readonly defaultVision: VisionProfile;
   private closed = false;
 
   constructor(
@@ -301,7 +351,8 @@ export class BlindSession {
     viewport: ViewportConfig,
     hideSelectors: string[],
     markerSelector: string,
-    settleMs: number
+    settleMs: number,
+    defaultVision: VisionProfile = resolveVisionProfile("20/20")
   ) {
     this.owner = owner;
     this.browserContextId = browserContextId;
@@ -311,6 +362,7 @@ export class BlindSession {
     this.hideSelectors = hideSelectors;
     this.markerSelector = markerSelector;
     this.settleMs = settleMs;
+    this.defaultVision = defaultVision;
   }
 
   private get cdp(): CdpConnection {
@@ -380,14 +432,25 @@ export class BlindSession {
     if (settleMs > 0) await sleep(settleMs);
   }
 
-  async captureShot(outPath: string, mode: BlindMode, markerSelector = this.markerSelector): Promise<JudgeShot> {
+  async captureShot(
+    outPath: string,
+    mode: BlindMode,
+    markerSelector = this.markerSelector,
+    visionOverride?: string
+  ): Promise<JudgeShot> {
     if (mode === "ruler") {
-      return this.captureRuledShot(outPath);
+      return this.captureRuledShot(outPath, visionOverride);
     }
-    return this.captureMarkedShot(outPath, markerSelector);
+    return this.captureMarkedShot(outPath, markerSelector, visionOverride);
   }
 
-  async captureMarkedShot(outPath: string, markerSelector = this.markerSelector): Promise<JudgeShot> {
+  async captureMarkedShot(
+    outPath: string,
+    markerSelector = this.markerSelector,
+    visionOverride?: string
+  ): Promise<JudgeShot> {
+    const vision = visionOverride ? resolveVisionProfile(visionOverride) : this.defaultVision;
+    const useCompositor = vision.id !== "20/20";
     ensureParentDir(outPath);
     await this.applyHideSelectors();
 
@@ -399,6 +462,7 @@ export class BlindSession {
           const badgeClass = ${JSON.stringify(BADGE_CLASS)};
           const vw = ${this.viewport.width};
           const vh = ${this.viewport.height};
+          const drawBadges = ${useCompositor ? "false" : "true"};
           document.querySelectorAll("." + badgeClass).forEach((e) => e.remove());
           const els = Array.from(document.querySelectorAll(sel));
           const items = [];
@@ -430,27 +494,29 @@ export class BlindSession {
               _secretLabel: rawLabel.trim().replace(/\\s+/g, " ").slice(0, 60),
             });
           }
-          for (const it of items) {
-            const badge = document.createElement("div");
-            badge.className = badgeClass;
-            badge.textContent = String(it.index);
-            Object.assign(badge.style, {
-              position: "fixed",
-              left: Math.min(Math.max(it.right - 10, 2), vw - 22) + "px",
-              top: Math.min(Math.max(it.top - 4, 2), vh - 18) + "px",
-              zIndex: "2147483647",
-              background: "#dc2626",
-              color: "#ffffff",
-              fontSize: "12px",
-              fontWeight: "700",
-              fontFamily: "ui-monospace, monospace",
-              lineHeight: "16px",
-              padding: "0 4px",
-              borderRadius: "4px",
-              boxShadow: "0 1px 2px rgba(0,0,0,0.35)",
-              pointerEvents: "none",
-            });
-            document.body.appendChild(badge);
+          if (drawBadges) {
+            for (const it of items) {
+              const badge = document.createElement("div");
+              badge.className = badgeClass;
+              badge.textContent = String(it.index);
+              Object.assign(badge.style, {
+                position: "fixed",
+                left: Math.min(Math.max(it.right - 10, 2), vw - 22) + "px",
+                top: Math.min(Math.max(it.top - 4, 2), vh - 18) + "px",
+                zIndex: "2147483647",
+                background: "#dc2626",
+                color: "#ffffff",
+                fontSize: "12px",
+                fontWeight: "700",
+                fontFamily: "ui-monospace, monospace",
+                lineHeight: "16px",
+                padding: "0 4px",
+                borderRadius: "4px",
+                boxShadow: "0 1px 2px rgba(0,0,0,0.35)",
+                pointerEvents: "none",
+              });
+              document.body.appendChild(badge);
+            }
           }
           return items;
         })()`);
@@ -458,6 +524,31 @@ export class BlindSession {
       } catch {
         await sleep(300);
       }
+    }
+
+    if (useCompositor) {
+      const { data } = await this.cdp.send<{ data: string }>(
+        "Page.captureScreenshot",
+        { format: "png" },
+        this.sessionId
+      );
+      const buf = await this.owner.compositeMarkedShot(
+        Buffer.from(data, "base64"),
+        this.viewport,
+        markers,
+        vision
+      );
+      fs.writeFileSync(outPath, buf);
+      return {
+        screenshotPath: path.resolve(outPath),
+        base64: buf.toString("base64"),
+        mimeType: "image/jpeg",
+        mode: "markers",
+        vision: vision.id,
+        viewport: { ...this.viewport },
+        markerCount: markers.length,
+        markers,
+      };
     }
 
     try {
@@ -473,6 +564,7 @@ export class BlindSession {
         base64: data,
         mimeType: "image/jpeg",
         mode: "markers",
+        vision: vision.id,
         viewport: { ...this.viewport },
         markerCount: markers.length,
         markers,
@@ -484,7 +576,8 @@ export class BlindSession {
     }
   }
 
-  async captureRuledShot(outPath: string): Promise<JudgeShot> {
+  async captureRuledShot(outPath: string, visionOverride?: string): Promise<JudgeShot> {
+    const vision = visionOverride ? resolveVisionProfile(visionOverride) : this.defaultVision;
     ensureParentDir(outPath);
     await this.applyHideSelectors();
     const { data } = await this.cdp.send<{ data: string }>(
@@ -492,13 +585,14 @@ export class BlindSession {
       { format: "png" },
       this.sessionId
     );
-    const ruledBuf = await this.owner.compositeRuler(Buffer.from(data, "base64"), this.viewport);
+    const ruledBuf = await this.owner.compositeRuler(Buffer.from(data, "base64"), this.viewport, vision);
     fs.writeFileSync(outPath, ruledBuf);
     return {
       screenshotPath: path.resolve(outPath),
       base64: ruledBuf.toString("base64"),
       mimeType: "image/png",
       mode: "ruler",
+      vision: vision.id,
       viewport: { ...this.viewport },
       markers: [],
     };
@@ -712,6 +806,7 @@ export class BlindSession {
       base64: shot.base64,
       mimeType: shot.mimeType,
       mode: shot.mode,
+      ...(shot.vision ? { vision: shot.vision } : {}),
       viewport: { ...shot.viewport },
     };
     if (shot.mode === "markers") {

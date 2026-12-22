@@ -79,6 +79,31 @@ export function generateHtmlReport(
     )
     .join("");
 
+  const showVisions =
+    summary.visions.length > 1 || (summary.visions.length === 1 && summary.visions[0].vision !== "20/20");
+  const visionSection = showVisions
+    ? `<h2>Vision Profiles</h2>
+  <table>
+    <thead><tr><th>Vision</th><th>Pass</th><th>Rate</th><th>Avg Clicks</th><th>Avg Model ms</th><th>Errors</th></tr></thead>
+    <tbody>${summary.visions
+      .map(
+        (v) => `
+      <tr>
+        <td><strong class="mono">${esc(v.vision)}</strong></td>
+        <td>${v.passed}/${v.trials}</td>
+        <td>
+          <div class="bar-wrap"><div class="bar" style="width:${Math.min(100, v.passRate)}%"></div></div>
+          <span>${v.passRate}%</span>
+        </td>
+        <td>${v.avgClicks}</td>
+        <td>${v.avgModelMs} ms</td>
+        <td>${v.errors}</td>
+      </tr>`
+      )
+      .join("")}</tbody>
+  </table>`
+    : "";
+
   const deltaBadge = summary.abDelta
     ? `<span class="badge ${summary.abDelta.deltaPct >= 0 ? "badge-ok" : "badge-warn"}">A/B Δ (${esc(summary.abDelta.from)} → ${esc(summary.abDelta.to)}): ${summary.abDelta.deltaPct >= 0 ? "+" : ""}${summary.abDelta.deltaPct}%</span>`
     : "";
@@ -161,7 +186,7 @@ export function generateHtmlReport(
       <details class="trial">
         <summary>
           <span class="pill ${statusClass}">${statusLabel}</span>
-          <strong>${esc(t.variant)}</strong> · ${esc(t.persona)} · run ${t.runIndex} · <span class="mono">${esc(t.taskId)}</span>
+          <strong>${esc(t.variant)}</strong> · ${esc(t.persona)}${t.vision && t.vision !== "20/20" ? ` · <span class="badge mono">${esc(t.vision)}</span>` : ""} · run ${t.runIndex} · <span class="mono">${esc(t.taskId)}</span>
           <span class="muted">${t.clicks} click(s) · ${t.steps} step(s) · ${t.totalModelMs}ms</span>
         </summary>
         <div class="trial-body">
@@ -244,6 +269,7 @@ export function generateHtmlReport(
     <thead><tr><th>Variant</th><th>Pass</th><th>Rate</th><th>Avg Clicks</th><th>Avg Model ms</th><th>Errors</th></tr></thead>
     <tbody>${variantRows || `<tr><td colspan="6" class="muted">No trials recorded.</td></tr>`}</tbody>
   </table>
+  ${visionSection}
 
   <h2>Tasks &amp; Funnel Checkpoints</h2>
   ${taskCards || `<p class="muted">No task summaries recorded.</p>`}

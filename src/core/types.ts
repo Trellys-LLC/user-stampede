@@ -30,11 +30,16 @@ export interface TaskDef {
   checkpoints?: CheckpointDef[];
 }
 
+export type { VisionProfile, VisionProfileId } from "./vision.js";
+
+export type PersonaDef = string | { prompt: string; vision?: string };
+
 export interface VariantDef {
   url?: string;
   path?: string;
   query?: Record<string, string>;
   localStorage?: Record<string, string>;
+  vision?: string;
 }
 
 export interface ScenarioPreset {
@@ -64,13 +69,14 @@ export interface StampedeConfig {
   hideSelectors?: string[];
   markerSelector?: string;
   mode?: BlindMode;
+  vision?: string;
   allowHover?: boolean;
   allowType?: boolean;
   allowBack?: boolean;
   maxSteps?: number;
   settleMs?: number;
   variants?: Record<string, VariantDef>;
-  personas?: Record<string, string>;
+  personas?: Record<string, PersonaDef>;
   scenarios?: Record<string, ScenarioPreset>;
   tasks: TaskDef[];
   model?: ModelConfig;
@@ -99,6 +105,7 @@ export interface BlindShot {
   base64: string;
   mimeType: "image/jpeg" | "image/png";
   mode: BlindMode;
+  vision?: string;
   viewport: ViewportConfig;
   markerCount?: number;
 }
@@ -180,6 +187,7 @@ export type JournalEntry =
       mode: BlindMode;
       variants: string[];
       personas: string[];
+      visions?: string[];
       runs: number;
       maxSteps: number;
       modelProtocol?: ModelProtocol;
@@ -194,6 +202,7 @@ export type JournalEntry =
       trialKey: string;
       variant: string;
       persona: string;
+      vision?: string;
       runIndex: number;
       taskId: string;
       goal: string;
@@ -225,6 +234,7 @@ export type JournalEntry =
       trialKey: string;
       variant: string;
       persona: string;
+      vision?: string;
       runIndex: number;
       taskId: string;
       goal: string;
@@ -264,7 +274,7 @@ export interface CustomScenarioContext {
   browser: RestrictedBrowserContext;
   model: ModelClient;
   tasks: TaskDef[];
-  personas: Record<string, string>;
+  personas: Record<string, PersonaDef>;
   variants: Record<string, VariantDef>;
   runDir: string;
   journal: {

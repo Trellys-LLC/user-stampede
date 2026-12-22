@@ -9,6 +9,7 @@ import {
   HARD_MAX_STEPS,
   loadConfig,
   MOBILE_VIEWPORT,
+  normalizePersona,
   resolveScenario,
 } from "./config.js";
 import {
@@ -21,6 +22,7 @@ import {
 } from "./journal.js";
 import { createModelClient } from "./model.js";
 import { generateHtmlReport } from "./report.js";
+import { resolveVisionProfile } from "./vision.js";
 import {
   SCHEMA_VERSION,
   type BlindMode,
@@ -40,6 +42,7 @@ export interface RunOptions {
   scenario?: string;
   variants?: string[];
   personas?: string[];
+  visions?: string[];
   runs?: number;
   maxSteps?: number;
   viewport?: ViewportConfig;
@@ -227,6 +230,11 @@ export async function runStampede(opts: RunOptions): Promise<RunResult> {
     }
   }
 
+  const explicitVisions = opts.visions?.length
+    ? opts.visions.map((v) => resolveVisionProfile(v).id)
+    : undefined;
+  const configDefaultVision = config.vision ? resolveVisionProfile(config.vision).id : "20/20";
+
   const resumed = Boolean(opts.resumeDir);
   const runDir = opts.resumeDir
     ? path.resolve(opts.resumeDir)
@@ -246,6 +254,7 @@ export async function runStampede(opts: RunOptions): Promise<RunResult> {
     mode: scenario.mode,
     variants: variantNames,
     personas: personaNames,
+    ...(explicitVisions ? { visions: explicitVisions } : {}),
     runs,
     maxSteps,
     modelProtocol: modelClient.protocol,
@@ -278,6 +287,7 @@ export async function runStampede(opts: RunOptions): Promise<RunResult> {
       const session = await browser.newSession({
         viewport: effectiveViewport,
         mobile: effectiveMobile,
+        vision: explicitVisions?.[0] ?? configDefaultVision,
         colorScheme: config.colorScheme,
         storageState: config.auth?.storageState,
         hideSelectors: config.hideSelectors,
@@ -310,35 +320,45 @@ export async function runStampede(opts: RunOptions): Promise<RunResult> {
       for (const variantName of variantNames) {
         const variant = availableVariants[variantName];
         for (const personaName of personaNames) {
-          const personaText = availablePersonas[personaName];
-          for (let runIndex = 0; runIndex < runs; runIndex++) {
-            for (const task of config.tasks) {
-              const trialKey = makeTrialKey(variantName, personaName, runIndex, task.id);
-              if (skipKeys.has(trialKey)) continue;
+          const personaInfo = normalizePersona(availablePersonas[personaName]);
+          const personaText = personaInfo.prompt;
+          const visionList = explicitVisions ?? [
+            variant?.vision
+              ? resolveVisionProfile(variant.vision).id
+              : personaInfo.vision ?? configDefaultVision,
+          ];
+          for (const visionId of visionList) {
+            for (let runIndex = 0; runIndex < runs; runIndex++) {
+              for (const task of config.tasks) {
+                const trialKey = makeTrialKey(variantName, personaName, runIndex, task.id, visionId);
+                if (skipKeys.has(trialKey)) continue;
 
-              const fileStem = `${sanitizeFilePart(variantName)}_${sanitizeFilePart(personaName)}_r${runIndex}_${sanitizeFilePart(task.id)}`;
-              journal.append({
-                v: SCHEMA_VERSION,
-                ts: nowIso(),
-                event: "trial_start",
-                trialKey,
-                variant: variantName,
-                persona: personaName,
-                runIndex,
-                taskId: task.id,
-                goal: task.goal,
-              });
+                const visionPart = visionId !== "20/20" ? `_${sanitizeFilePart(visionId)}` : "";
+                const fileStem = `${sanitizeFilePart(variantName)}_${sanitizeFilePart(personaName)}${visionPart}_r${runIndex}_${sanitizeFilePart(task.id)}`;
+                journal.append({
+                  v: SCHEMA_VERSION,
+                  ts: nowIso(),
+                  event: "trial_start",
+                  trialKey,
+                  variant: variantName,
+                  persona: personaName,
+                  vision: visionId,
+                  runIndex,
+                  taskId: task.id,
+                  goal: task.goal,
+                });
 
-              const session = await browser.newSession({
-                viewport: effectiveViewport,
-                mobile: effectiveMobile,
-                colorScheme: config.colorScheme,
-                storageState: config.auth?.storageState,
-                hideSelectors: config.hideSelectors,
-                markerSelector: scenario.markerSelector,
-                localStorage: variant?.localStorage,
-                settleMs,
-              });
+                const session = await browser.newSession({
+                  viewport: effectiveViewport,
+                  mobile: effectiveMobile,
+                  vision: visionId,
+                  colorScheme: config.colorScheme,
+                  storageState: config.auth?.storageState,
+                  hideSelectors: config.hideSelectors,
+                  markerSelector: scenario.markerSelector,
+                  localStorage: variant?.localStorage,
+                  settleMs,
+                });
 
               let passed = false;
               let clicks = 0;
@@ -471,14 +491,14 @@ export async function runStampede(opts: RunOptions): Promise<RunResult> {
 
                 // Always capture post-action landing screenshot as verifiable evidence
                 const finalPath = path.join(journal.screenshotsDir, `${fileStem}_final.png`);
-                const finalShot = await session.captureRuledShot(finalPath);
+                const finalShot = await session.captureRuledShot(finalPath, visionId);
                 finalScreenshotPath = finalShot.screenshotPath;
               } catch (err) {
                 error = (err as Error).message;
                 if (!finalScreenshotPath) {
                   try {
                     const errPath = path.join(journal.screenshotsDir, `${fileStem}_error.png`);
-                    const errShot = await session.captureRuledShot(errPath);
+                    const errShot = await session.captureRuledShot(errPath, visionId);
                     finalScreenshotPath = errShot.screenshotPath;
                   } catch {}
                 }
@@ -492,6 +512,7 @@ export async function runStampede(opts: RunOptions): Promise<RunResult> {
                   trialKey,
                   variant: variantName,
                   persona: personaName,
+                  vision: visionId,
                   runIndex,
                   taskId: task.id,
                   goal: task.goal,
@@ -507,6 +528,7 @@ export async function runStampede(opts: RunOptions): Promise<RunResult> {
             }
           }
         }
+      }
       }
     }
   } finally {
